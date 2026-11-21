@@ -13,8 +13,8 @@ def validate_config(cfg):
         raise ValueError('EXP001 uses Qwen3.5-9B only')
     if cfg['domains']!=['coding','math','if'] or sorted(cfg['random_fractions'])!=[0.05,0.1,0.2,0.3]:
         raise ValueError('EXP001 requires three independent domains and random 5/10/20/30%')
-    if cfg['training']['epochs']!=3 or cfg['evaluation'].get('checkpoint')!='each_epoch_after_training':
-        raise ValueError('EXP001 requires three epochs and benchmark evaluation of all three epochs')
+    if cfg['training'].get('epochs_by_method')!={'full':1,'random05':3,'random10':2,'random20':2,'random30':2} or cfg['evaluation'].get('checkpoint')!='each_epoch_after_training':
+        raise ValueError('EXP001 requires the confirmed per-method epoch policy and evaluation of every saved epoch')
     if cfg['evaluation'].get('epochs')!=[1,2,3]:
         raise ValueError('EXP001 must evaluate epochs1/2/3')
     if cfg['training']['micro_batch_size']*cfg['training']['world_size']*cfg['training']['gradient_accumulation_steps']!=cfg['training']['global_batch_size']:
@@ -67,16 +67,17 @@ def plan(config, pools, output, *, synthetic=False):
     if len(set(rates))!=len(rates) or any(not math.isfinite(v) or v<=0 for v in rates):raise ValueError('Invalid shared learning rates')
     for job in jobs:
         for lr in ([None] if job['method']=='initial' else rates):
-            value={**job,'learning_rate':lr}
+            value={**job,'learning_rate':lr,'epochs':0 if job['method']=='initial' else cfg['training'].get('epochs_by_method',{}).get(job['method'],cfg['training']['epochs'])}
             if lr is not None and len(rates)>1:value['job_id']+='-lr'+format(lr,'.8g')
             expanded.append(value)
-    jobs=expanded
+    order=['initial']+cfg['runtime']['pipeline'].get('method_order',['full','random05','random10','random20','random30'])
+    jobs=sorted(expanded,key=lambda j:(j['method']!='initial',cfg['domains'].index(j['domain']),-1 if j['learning_rate'] is None else rates.index(j['learning_rate']),order.index(j['method'])))
     nice_plan=None
     if cfg.get('nice',{}).get('enabled'):
         from .nice_experiment import prepare
         prepare(cfg,pools['coding'],root/'nice-plan',synthetic=synthetic)
         nice_plan=str((root/'nice-plan/plan.json').resolve())
-    value={'schema':'ordinary-plan-v1','synthetic':synthetic,'config':cfg,'config_hash':digest(cfg),'jobs':jobs,
+    value={'schema':'ordinary-plan-v1','pools':{d:str(Path(p).resolve()) for d,p in pools.items()},'synthetic':synthetic,'config':cfg,'config_hash':digest(cfg),'jobs':jobs,
            'run_id':run_id(),'nice_plan':nice_plan,'nice_plan_sha256':sha(nice_plan) if nice_plan else None,'independent_branches':True,'source_code_hash':code_hash()}
     value['plan_hash']=digest(value)
     write(root/'plan.json',value)
@@ -98,8 +99,6 @@ def execute(plan_file,backend,*,resume=False):
     config=value['config']
     if value.get('nice_plan'):
         if sha(value['nice_plan'])!=value['nice_plan_sha256']:raise ValueError('Integrated NICE plan changed')
-        from .nice_experiment import validate_gradient_receipt
-        validate_gradient_receipt(read(value['nice_plan']),backend)
     if backend.kind=='real':
         if value.get('synthetic'):raise ValueError('Synthetic plan cannot run on server')
         if not config['approved'] or any(j['preview'] or not j['tokenized'] for j in value['jobs']):
@@ -110,7 +109,8 @@ def execute(plan_file,backend,*,resume=False):
     output.mkdir(parents=True,exist_ok=True)
     state_file=output/'state.json'
     write(output/'frozen-plan.json',value)
-    with lease(output/'.lease'):
+    from .gpu_monitor import monitor
+    with lease(output/'.lease'),monitor(backend,config,output):
         if state_file.exists():
             if not resume:
                 raise ValueError('Run exists; request explicit resume')
@@ -120,10 +120,12 @@ def execute(plan_file,backend,*,resume=False):
         else:
             state={'plan_hash':value['plan_hash'],'backend':backend.kind,'completed':{},'pending':None}
         nice_results=None
-        if value.get('nice_plan'):
-            from .nice_experiment import execute as execute_nice
-            execute_nice(value['nice_plan'],backend,output/'nice',resume=resume)
-            nice_results=read(output/'nice/complete.json')
+        from .initial_evaluation import initial_jobs
+        state['phase']='initial_evaluation';write(state_file,state)
+        event(output,'experiment_phase',phase='initial_evaluation')
+        initial_jobs(value,backend,output,state,state_file,resume=resume)
+        state['phase']='ordinary_training';write(state_file,state)
+        event(output,'experiment_phase',phase='ordinary_training')
         if config['runtime'].get('pipeline',{}).get('enabled'):
             from .parallel_run import ordinary_jobs
             ordinary_jobs(value,backend,output,state,state_file,resume)
@@ -143,6 +145,7 @@ def execute(plan_file,backend,*,resume=False):
                     import copy
                     branch_config=copy.deepcopy(config)
                     if job.get('learning_rate') is not None:branch_config['training']['learning_rate']=job['learning_rate']
+                    branch_config['training']['epochs']=job.get('epochs',config['training']['epochs'])
                     model=backend.initial(config) if job['method']=='initial' else backend.train(job,branch_config,folder,resume=resume)
                     prior['model']=model
                     state['completed'][key]=prior
@@ -152,7 +155,7 @@ def execute(plan_file,backend,*,resume=False):
                     stage_models=[('initial',prior['model'])]
                 else:
                     stages=prior['model'].get('epoch_checkpoints',[])
-                    expected=list(range(1,config['training']['epochs']+1))
+                    expected=list(range(1,job.get('epochs',config['training']['epochs'])+1))
                     if [s['epoch'] for s in stages]!=expected:
                         raise ValueError('Every epoch checkpoint is required for evaluation')
                     stage_models=[('epoch-'+str(s['epoch']).zfill(2),s['model']) for s in stages if s['epoch'] in config['evaluation']['epochs']]
@@ -171,11 +174,25 @@ def execute(plan_file,backend,*,resume=False):
                         write(state_file,state)
                 state['pending']=None
                 write(state_file,state)
-        write(output/'complete.json',{'plan_hash':value['plan_hash'],'backend':backend.kind,'jobs':len(value['jobs']),
-                                     'results':state['completed'],'evaluation_results':sum(len(r.get('evaluations',{})) for r in state['completed'].values()),'phase':'training_evaluation_complete',
-                                     'nice':nice_results,'label_finalization':'pending_external_labels_and_split'})
+        if value.get('nice_plan'):
+            state['phase']='nice_coding';write(state_file,state)
+            event(output,'experiment_phase',phase='nice_coding')
+            from .nice_experiment import execute as execute_nice
+            execute_nice(value['nice_plan'],backend,output/'nice',resume=resume)
+            nice_results=read(output/'nice/complete.json')
+        completion={'plan_hash':value['plan_hash'],'backend':backend.kind,'jobs':len(value['jobs']),
+            'results':state['completed'],'evaluation_results':sum(len(r.get('evaluations',{})) for r in state['completed'].values()),
+            'phase':'training_evaluation_complete','nice':nice_results,
+            'execution_order':['initial','ordinary']+(['nice_coding'] if nice_results else [])+['label_publication']}
+        state['phase']='label_publication';write(state_file,state)
+        event(output,'experiment_phase',phase='label_publication')
+        from .label_publication import publish_labels
+        completion['label_finalization']=publish_labels(value,completion,output)
         from .reporting import publish
         publish(output,value,state)
+        state['phase']='complete';write(state_file,state)
+        event(output,'experiment_phase',phase='complete')
+        write(output/'complete.json',completion)
     return output
 
 
@@ -205,8 +222,8 @@ def estimate(plan_value):
     # Character counts are not tokenizer evidence. Estimate only after exact lengths are prepared.
     exact=sum(sum(r.get('length',0) for r in rows(job['data'])) for job in plan_value['jobs'] if job['method']!='initial')
     per_pass=exact
-    exact*=cfg['training']['epochs']
-    return {'epochs':cfg['training']['epochs'],'input_tokens_per_pass_across_branches':per_pass,'exact_input_tokens':exact,'characters_per_pass':tokens,
+    exact=sum(sum(r.get('length',0) for r in rows(job['data']))*job.get('epochs',cfg['training']['epochs']) for job in plan_value['jobs'] if job['method']!='initial')
+    return {'epochs':cfg['training'].get('epochs_by_method',cfg['training']['epochs']),'input_tokens_per_pass_across_branches':per_pass,'exact_input_tokens':exact,'characters_per_pass':tokens,
             'training_hours_unpadded_assumption':[exact/hi/3600,exact/lo/3600] if exact else None,
             'excludes':['padding','checkpoint_io','evaluation','download','source_preparation'],
             'warning':'Planning throughput assumptions; replace with server measurements. No claimed GPU benchmark.'}

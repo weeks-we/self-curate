@@ -21,6 +21,8 @@ def publish(output, plan, state):
             measured=model.get('training_cost',{})
             initial=stage=='initial'
             base={'job':job['job_id'],'domain':job['domain'],'method':job['method'],
+                'learning_rate':job.get('learning_rate'),'configured_epochs':job.get('epochs',plan['config']['training']['epochs']),
+                'is_primary':initial or int(stage[-2:])==job.get('epochs',plan['config']['training']['epochs']),
                 'checkpoint':stage,'model_identity':model['identity'],'synthetic':model.get('synthetic',False),
                 'unique_examples':job['count'],'planned_sample_exposures':0 if initial else job['count']*int(stage[-2:]),
                 'sample_exposures':0 if initial else measured.get('sample_exposures'),
@@ -55,7 +57,7 @@ def publish(output, plan, state):
     bench=list(dict.fromkeys(r['benchmark'] for r in long))
     table(output/'scores_wide.csv',wide,list(wide[0])+[b for b in bench if b not in wide[0]])
     lines=['# EXP001 results','',
-        'Epochs 1/2/3 are evaluated; epoch3 is primary. Never select checkpoints using benchmark scores.',
+        'All saved epochs are evaluated; final epoch of each method is primary. Never select checkpoints using benchmark scores.',
         'Blank = unmeasured, never zero. Synthetic scores/costs are not research measurements.',
         'Training costs are cumulative at checkpoint. Do not sum them across benchmarks or epochs.',
         'Per-epoch deltas: training_costs.csv. Generation/CPU grading costs: summary.csv.',
@@ -68,4 +70,5 @@ def publish(output, plan, state):
     (output/'REPORT.md').write_text('\n'.join(lines)+'\n',encoding='utf-8')
     write(output/'report-manifest.json',{'schema':'ordinary-report-v1','rows':len(long),
         'training_checkpoints':len(training),'plan_hash':plan['plan_hash'],
-        'primary_epoch':3,'missing_measurements_are_null':True})
+        'all_saved_epochs_reported':True,'initial_evaluation_order':plan['config']['runtime']['initial_evaluation_order'],
+        'primary_epoch':'last_epoch_for_method','missing_measurements_are_null':True})

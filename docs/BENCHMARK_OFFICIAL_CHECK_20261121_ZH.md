@@ -1,11 +1,11 @@
 # Benchmark与八卡配置复核（2026-11-21）
 
-> 最新长度与逐benchmark预算见[长度/预算核查](TRAINING_LENGTH_AND_BENCHMARK_BUDGETS_ZH.md)。原文统一4096/8192输出仅为旧设置；当前执行exp001.evaluation.benchmark_budgets。三个epoch测评及A/B范围遵循HANDOFF。
+> 最新长度与逐benchmark预算见[长度/预算核查](TRAINING_LENGTH_AND_BENCHMARK_BUDGETS_ZH.md)。原文统一4096/8192输出仅为旧设置；当前执行exp001.evaluation.benchmark_budgets。三个epoch测评及本次范围遵循HANDOFF。
 
 
 ## 当前测评次数
 
-每个训练分支只用第3 epoch权重，对其领域每个benchmark生成一次、判分一次。仍保存三个epoch checkpoint和每份训练成本，不再测epoch1/2。Initial仍按每个benchmark一次。正式EXP001为18分支、15次训练、45训练checkpoint、72组最终测评；师兄B的三领域短训只需12组最终测评，不要求Initial。换协议须新plan/run_id，不能改旧run。
+Initial先测12个benchmark，全部通过才启动正式SFT；各方法保存的每个epoch均测，coding NICE最后。参数以configs/ordinary/exp001.json和唯一HANDOFF为准。
 
 ## 官方判分与下载
 
@@ -45,6 +45,6 @@ Qwen3.5-9B、三领域独立训练；HF Trainer/Accelerate原生FSDP2+PEFT，BF1
 
 测评8个单卡vLLM副本、TP1、每副本并发32（总上限256）、memory0.9，按真实吞吐和截断率验收。CPU判分独立资源池，不能挤占GPU生成进程CPU导致卡空等；当前自动后端仍需平台Docker或CPU作业适配。
 
-本机只有CPU，无法声明上述设置达到最佳GPU利用率。师兄B需返回真实吞吐/显存/恢复/容器证据；新吞吐参数未验证前不得称正式环境全部通过。
+本机只有CPU，无法声明上述设置达到最佳GPU利用率。服务器预检需保存真实吞吐/显存/恢复/容器证据；新吞吐参数未验证前不得称正式环境全部通过。
 
 本轮验收：12/12 HF固定revision/文件在线存在；CPU全流程33项通过（72测评、45训练成本行、断点与幂等）；IFBench/IFEval/Multi-IF指标数值fixture及BCB完整evaluate接入参数、离线注入、异常后恢复的mock检查通过。BCB真实执行、官方容器构建、GPU吞吐与FSDP2恢复仍待服务器。凭据：runs/benchmark-official-audit-20261121。

@@ -5,11 +5,15 @@ from .common import read,write,rows,jsonl,sha
 from .workflow import development
 
 
-def finalize(pool,output,*,completed_run,per_skill=50,seed=42,coding=False):
-    complete=read(Path(completed_run)/'complete.json')
-    frozen=read(Path(completed_run)/'frozen-plan.json')
+class LabelCoverageError(ValueError):
+    '''A saved distribution needs more labels or eligible tasks; not an infrastructure failure.'''
+
+
+def finalize(pool,output,*,completed_run,per_skill=50,seed=42,coding=False,_completion=None,_frozen=None):
+    complete=_completion if _completion is not None else read(Path(completed_run)/'complete.json')
+    frozen=_frozen if _frozen is not None else read(Path(completed_run)/'frozen-plan.json')
     evaluated_epochs=frozen['config']['evaluation']['epochs']
-    expected=sum(len(j['benchmarks'])*(1 if j['method']=='initial' else len(evaluated_epochs)) for j in frozen['jobs'])
+    expected=sum(len(j['benchmarks'])*(1 if j['method']=='initial' else len([e for e in evaluated_epochs if e<=j.get('epochs',frozen['config']['training']['epochs'])])) for j in frozen['jobs'])
     if complete.get('jobs')!=len(frozen['jobs']) or complete.get('evaluation_results')!=expected:
         raise ValueError('EXP001 configured branch matrix is incomplete')
     if frozen.get('nice_plan') and not complete.get('nice'):raise ValueError('Integrated NICE incomplete')
@@ -53,8 +57,10 @@ def finalize(pool,output,*,completed_run,per_skill=50,seed=42,coding=False):
         'development_skill_memberships':dict(development_counts),
         'shortages':{k:v for k,v in development_counts.items() if v<per_skill},
         'note':'Multi-label memberships can sum above 100%; length tokens require a frozen tokenizer.'})
-    if unknown and not defer_unmapped:raise ValueError('Complete skill labels before splitting; distribution saved')
-    if any(v<per_skill for v in development_counts.values()):raise ValueError('Skill coverage shortage; distribution saved, do not duplicate tasks')
+    fields=('id','domain','question_hash','content_hash','source','skills','raw_labels','label_status','label_version','answer_chars','answer_tokens','prompt_tokens','length','length_tokenization')
+    jsonl(root/'labels.jsonl',({k:r.get(k) for k in fields} for r in records))
+    if unknown and not defer_unmapped:raise LabelCoverageError('Complete skill labels before splitting; distribution saved')
+    if any(v<per_skill for v in development_counts.values()):raise LabelCoverageError('Skill coverage shortage; distribution saved, do not duplicate tasks')
     result=development(development_records,per_skill,seed);ids=set(result['unique_ids'])
     jsonl(root/'development.jsonl',(r for r in records if r['id'] in ids))
     jsonl(root/'future-training.jsonl',(r for r in records if r['id'] not in ids))

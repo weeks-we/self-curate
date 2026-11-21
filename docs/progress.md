@@ -52,7 +52,7 @@ Proof-policy CPU acceptance: seven synthetic math skills, 60 evaluable + 5 proof
 
 本轮验收：12/12 HF固定revision/文件在线存在；CPU全流程33项通过（72测评、45训练成本行、断点与幂等）；IFBench/IFEval/Multi-IF指标数值fixture及BCB完整evaluate接入参数、离线注入、异常后恢复的mock检查通过。BCB真实执行、官方容器构建、GPU吞吐与FSDP2恢复仍待服务器。凭据：runs/benchmark-official-audit-20261121。
 
-2026-11-21新增用户授权：NICE并入EXP001，20×4/3000/top-bottom1000、两档共享LR、1epoch、42/84/125保存。参考旧NICE r16/alpha32/batch8；通用SFT仍r32/alpha64/global32/3epoch。新增真实HF回放/独立GPU梯度、官方TACO沙箱适配、四分支全链路及B梯度probe凭据。A执行完整实验，B仅环境/短训和NICE梯度检查。主LR草案1e-5/2e-5统一配置，未批准。
+2026-11-21新增用户授权：NICE并入EXP001，20×4/3000/top-bottom1000、两档共享LR、1epoch、42/84/125保存。参考旧NICE r16/alpha32/batch8；通用SFT仍r32/alpha64/global32/3epoch。新增真实HF回放/独立GPU梯度、官方TACO沙箱适配、四分支全链路及环境梯度probe凭据。A执行完整实验，B仅环境/短训和NICE梯度检查。主LR草案1e-5/2e-5统一配置，未批准。
 
 
 ## 内置NICE本轮验收（2026-11-21）
@@ -80,4 +80,19 @@ Proof-policy CPU acceptance: seven synthetic math skills, 60 evaluable + 5 proof
 
 2026-11-21用户最终标签口径：保留预设Coding8／数学7／IF10，未映射先不补标。配置native_only、teacher禁用；finalize把未映射排除出按技能开发集并保留训练池，零覆盖技能保留、50题不足仍显式报告。9项专项CPU检查通过；对应关系见NATIVE_SKILL_MAPPING_ZH.md。
 
-2026-11-21用户纠正部署：A与B异地；A独立从零准备工作站／集群环境及本机验收，B只提前测试／反馈。重写A完整交接，移除跨地点共享资产／B凭据前置要求；实际验收门继续保留但由运行地点自身生成，接口字段不变。
+2026-11-21用户纠正部署：A与B异地；A独立从零准备工作站／集群环境及本机验收，B只提前测试／反馈。重写完整交接，移除跨地点共享资产／B凭据前置要求；实际验收门继续保留但由运行地点自身生成，接口字段不变。
+
+
+## 2026-11-21 EXP001 full-parameter redesign
+
+User-authorized full SFT/LR1e-6,5e-6; per-method1/3/2epoch; grouped training/evaluation/retirement with crash receipts; GSM record IDs and MultiIF896/13 scope fixed. NICE auxiliary4epoch warmup/last-only named Adam/max subtask with explicit CountSketch approximation; rollout count pending formal gate. See EXP001_QWEN35_9B_RECIPE_AND_ENV_ZH.md and current A/B handoffs. CPU tests passed; no real GPU/container/full-source acceptance claim.
+
+
+## 2026-11-21 LR evidence and confirmed rollout
+
+Expanded primary-source review updates EXP001/NICE subset learning rates to5e-6/1e-5; warmup remains5e-6. User confirmed20NICE rollouts/task (400total). All saved epoch results remain in reports. Ordinary trained branches finish/grade/retire before Initial once per domain. Keep per-branch train/evaluate/cleanup; grouping10/20/30 does not remove checkpoint weight loads and increases peak storage. CPU acceptance must be repeated on fresh plans.
+
+
+## 2026-11-21 Initial-first final experiment order
+
+User supersedes the previous Initial-last order: workstation preparation and local smoke, Initial all12 benchmarks on8GPU replicas with a durable hard gate, ordinary Full/Random training/every-epoch evaluation, coding NICE last. Remove B handoff and rename formal handoff toHANDOFF_EXP001_ZH.md. Keep native full-state resume and result/cleanup replay. Time-ID run/session logs and real-only8GPU NVML telemetry added; bundle now retains rank training logs while excluding weights/caches. CPU tests are not real GPU/container acceptance.

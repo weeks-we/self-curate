@@ -19,12 +19,12 @@
   "nested_random": true,
   "full_pool": "all_admissible_unique_problems_in_the_frozen_domain_candidate_pool",
   "training": {
-    "method": "lora",
-    "epochs": 3,
-    "learning_rate": 0.0001,
+    "method": "full",
+    "epochs": 2,
+    "learning_rate": 5e-06,
     "max_length": 8192,
-    "micro_batch_size": 4,
-    "gradient_accumulation_steps": 2,
+    "micro_batch_size": 2,
+    "gradient_accumulation_steps": 4,
     "world_size": 4,
     "global_batch_size": 32,
     "bf16": true,
@@ -32,23 +32,6 @@
     "packing": false,
     "warmup_ratio": 0.03,
     "weight_decay": 0.0,
-    "lora_rank": 32,
-    "lora_alpha": 64,
-    "lora_dropout": 0.0,
-    "lora_target_modules": [
-      "q_proj",
-      "k_proj",
-      "v_proj",
-      "o_proj",
-      "gate_proj",
-      "up_proj",
-      "down_proj",
-      "in_proj_qkv",
-      "in_proj_z",
-      "in_proj_b",
-      "in_proj_a",
-      "out_proj"
-    ],
     "logging_steps": 5,
     "dataloader_num_workers": 4,
     "fsdp": "native_transformers_fsdp2",
@@ -58,19 +41,29 @@
     "save_total_limit": 3,
     "save_only_model": false,
     "optimizer": "adamw_torch_fused",
-    "fsdp_reshard_after_forward": false,
+    "fsdp_reshard_after_forward": true,
     "pad_to_multiple_of": 8,
     "learning_rates": [
-      5e-05,
-      0.0001
+      5e-06,
+      1e-05
     ],
-    "learning_rates_status": "selected_by_user_authorized_empirical_design",
+    "learning_rates_status": "expanded_primary_source_review_20261121_empirical_pair_not_claimed_optimal",
     "lr_scheduler_type": "cosine",
     "adam_beta1": 0.9,
     "adam_beta2": 0.999,
     "adam_epsilon": 1e-08,
     "max_grad_norm": 1.0,
-    "dataloader_prefetch_factor": 2
+    "dataloader_prefetch_factor": 2,
+    "epochs_by_method": {
+      "full": 1,
+      "random05": 3,
+      "random10": 2,
+      "random20": 2,
+      "random30": 2
+    },
+    "parameter_scope": "all_parameters_including_embeddings_and_lm_head",
+    "master_parameter_dtype": "float32",
+    "forward_dtype": "bfloat16"
   },
   "evaluation": {
     "temperature": 0,
@@ -111,7 +104,7 @@
       2,
       3
     ],
-    "primary_epoch": 3,
+    "primary_epoch": "last_epoch_for_method",
     "select_best_on_benchmark": false,
     "protocol_notes": {
       "generation": "project-defined greedy single sample; budgets are not universal official defaults",
@@ -122,7 +115,7 @@
     },
     "max_num_batched_tokens": 8192,
     "enable_chunked_prefill": true,
-    "runtime_lora_switching": true,
+    "runtime_lora_switching": false,
     "max_lora_rank": 64,
     "benchmark_budgets": {
       "livecodebench": {
@@ -214,7 +207,8 @@
         "notes": "1024 per turn, cumulative user+assistant history must fit context. Keep project greedy protocol; author example sampling differs."
       }
     },
-    "budget_policy": "per_benchmark_official_runner_defaults_where_published_explicit_project_fallback_otherwise"
+    "budget_policy": "per_benchmark_official_runner_defaults_where_published_explicit_project_fallback_otherwise",
+    "report_all_saved_epochs": true
   },
   "development": {
     "coding_source": "taco_train",
@@ -277,13 +271,41 @@
       "grader_memory_gb": 48,
       "base_port": 8000,
       "port_stride": 100,
-      "stable_job_assignment": "index_mod_2",
+      "stable_job_assignment": "domain_learning_rate_group",
       "overlap": "two_gpu_lanes_with_asynchronous_cpu_grading",
       "applies_to": [
         "ordinary_branches",
         "nice_sft_branches"
       ],
-      "nice_gradient_phase": "exclusive_all_8_gpus"
+      "nice_gradient_phase": "exclusive_all_8_gpus",
+      "method_order": [
+        "random10",
+        "random20",
+        "random30",
+        "random05",
+        "full"
+      ]
+    },
+    "checkpoint_cleanup": {
+      "enabled": true,
+      "after": "all_branch_evaluations_verified",
+      "preserve": "results_costs_identity_and_training_state_receipts",
+      "recoverability": "retired_branches_are_not_retrainable_without_explicit_new_run"
+    },
+    "initial_evaluation_order": "before_any_formal_training",
+    "initial_replicas": 8,
+    "gpu_monitor": {
+      "enabled": true,
+      "interval_seconds": 5,
+      "required_at_start": true,
+      "scope": "all_eight_authorized_GPUs",
+      "metrics": [
+        "gpu_utilization_percent",
+        "memory_controller_utilization_percent",
+        "memory_used_bytes",
+        "memory_total_bytes",
+        "power_watts"
+      ]
     }
   },
   "estimate": {
@@ -296,7 +318,7 @@
       2500
     ],
     "status": "planning_assumptions_not_measured",
-    "random_plus_full_multiplier": 1.65
+    "random_plus_full_multiplier": 2.35
   },
   "domain_pool_policy": {
     "coding": {
@@ -349,15 +371,21 @@
     "max_length_status": "8192_retained_pending_final50k_full_pool_length_audit_no_silent_truncation"
   },
   "confirmed_parameters": {
-    "epochs": 3,
+    "epochs_by_method": {
+      "full": 1,
+      "random05": 3,
+      "random10": 2,
+      "random20": 2,
+      "random30": 2
+    },
     "checkpoint_saving": "each_epoch",
-    "benchmark_evaluation": "all_three_epochs",
-    "primary_report": "epoch3_primary_report_all_epochs_and_costs"
+    "benchmark_evaluation": "each_saved_epoch",
+    "primary_report": "last_epoch_for_method_no_test_selection"
   },
   "nice": {
     "enabled": true,
     "config": "configs/ordinary/exp001_nice.json",
-    "order": "before_ordinary_baseline_training"
+    "order": "after_ordinary_baseline_training_and_evaluation"
   },
   "recipe_scope": "exp001_and_its_nice_only_not_future_experiment_defaults"
 }

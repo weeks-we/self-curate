@@ -1,11 +1,3 @@
-> 2026-11-21 deployment: A starts from scratch on its own workstation/cluster and produces its own acceptance receipts. B only provides advance testing feedback; no shared physical assets or cross-site receipt reuse.
-
-> 2026-11-21 length/budget update: EXP001 evaluates every epoch. Per-benchmark budget authority is exp001.evaluation.benchmark_budgets; see docs/TRAINING_LENGTH_AND_BENCHMARK_BUDGETS_ZH.md. Keep training8192 pending final50k pre-filter length audit.
-
-> 2026-11-21 active recipe: EXP001 only LR5e-5/1e-4, two disjoint four-GPU FSDP2 lanes, main global32 and NICE global8, async CPU grading. See docs/EXP001_QWEN35_9B_RECIPE_AND_ENV_ZH.md. Old one-LR counts below are superseded.
-
-> 2026-11-20最新确认：Random50取消；Initial/Full/Random5/10/20/30，统一3 epoch，18分支/15训练/45 checkpoint/72测评。当前执行请读 docs/HANDOFF.md 与 docs/CHECKPOINT_ACCOUNTING_ZH.md；此前相反数字为历史说明。
-
 # Self-Curate project instructions
 
 Read `docs/self_curate_codex_blueprint.md`, `docs/decisions.md`, and
@@ -55,39 +47,34 @@ do not import neighboring projects or inherit their experiment configuration.
 - Do not commit, push, or merge on the user's behalf.
 - Report only checks actually run; separate local acceptance from real-model/research validation.
 
-## Current ordinary-task experiment (2026-11-21)
+## Current ordinary-task experiment (2026-11-21 full-SFT redesign)
 
-This is the independent self-curate project. Do not import the neighboring NICE
-repository. Active entrypoint: self_curate.experiments.ordinary; authority:
-configs/ordinary/exp001.json and docs/HANDOFF.md. The user added NICE validation
-inside EXP001; its config is configs/ordinary/exp001_nice.json and documentation
-docs/EXP001_NICE_ZH.md. Old meetings/NICE redo proposals are retired.
+EXP001 authority: configs/ordinary/exp001.json, exp001_nice.json and docs/HANDOFF.md.
+No imports or configuration inheritance from the neighboring NICE repository.
+Qwen3.5-9B non-thinking, full-parameter SFT including embeddings/lm_head; no PEFT adapter.
+Shared LR5e-6/1e-5. Full1 epoch, Random5%3, Random10/20/30%2; evaluate every epoch.
+Per domain/LR order Random10,20,30,05,Full. Two disjoint 4-GPU FSDP2 lanes,
+ordinary micro2 x accumulation4 => global32; NICE micro1 x accumulation2 => global8.
+After ALL branch evaluations/cost receipts are verified, stop its service and retire
+only that branch checkpoint directories. Preserve result/cost/state/hash receipts.
+Incomplete evaluations never permit deletion. Initial base assets must never be deleted.
+Completed retired branches resume by validating receipts, never silently retraining.
 
-Ordinary branches: Qwen3.5-9B, thinking off, coding/math/IF; Initial once, Full and
-Random5/10/20/30 at both shared LR values. Values 1e-5/2e-5 are proposals pending
-user check, approved=false. Target SFT 3 epochs, save each epoch, evaluate only3.
-With two rates: 33 ordinary branches, 30 SFT, 90 checkpoints, 132 evaluations.
+NICE:20 TACO TRAIN tasks,3000 disjoint candidates,low/high1000,two LR,one epoch,
+native progress steps42/84/125. Auxiliary warmup20%of candidates,4epochs,8GPUs/global32,
+last checkpoint only, immutable named Adam state. Subset training resets original base.
+Per-task reward-weighted sequence-SUM target /M, candidate token-MEAN gradient,
+max across task cosines. CountSketch8192 is explicit approximation to original Rademacher.
+Scoring never optimizer.step. User confirmed20 rollouts/task (400 total); formal receipt gates remain.
+Initial completes on all12 benchmarks BEFORE any formal SFT; coding NICE runs AFTER all ordinary branches. Report EVERY saved epoch.
+Paper normally20,HumanEval500; user confirmed20. Environment probe does not warmup/train/evaluate.
 
-NICE: 20 TACO TRAIN tasks excluded from 3000 candidates, four rollouts/task,
-fixed reward-weighted token-SUM direction /4; candidate assistant CE token-MEAN.
-LoRA only, no optimizer step during gradients. Top/bottom1000, two shared LR,
-four independent one-epoch SFT branches, original effective batch8 and r16/alpha32,
-three native progress checkpoints42/84/125. Evaluate each on the same20 diagnostic
-tasks plus four coding benchmarks: 12 checkpoints/60 result groups. Keep zero
-directions in the fixed20 denominator; never select checkpoints by final benchmark.
-
-A executes full task. B executes ordinary environment/short-training acceptance
-plus NICE backward-only probe (2 target/8 candidates, no NICE grading/SFT/evaluation).
-Formal execution requires the executing site's own identity-bound receipt; A and B are independent sites. Preserve source/model/data/
-tokenizer/template/adapter/coordinates/RNG/exposure/cost provenance. Native checkpoints
-must have optimizer/scheduler/matching-rank RNG (four ranks per EXP001 lane), not just adapter weights.
-
-Math uses native NuminaMath1.5 stratified50k by source then problem_type, seed42.
-Proofs may train but not auto-grade. Development50/skill is published after EXP001,
-from TRAIN only in all domains; TACO test remains final-only. Record EXP001 exposure
-and start future experiments from the original base for independent dev evaluation.
-
-Workstation prepares fixed model/data/checker/image assets; cluster runs offline.
-No local target weights/GPU/container runs. CPU synthetic acceptance is distinct
-from real server backward, capacity, FSDP2 resume and official container grading.
-Do not commit datasets/credentials/weights/results or private meetings. User commits.
+Ordinary33 branches/30SFT/60nodes/252benchmark groups; NICE4subsetSFT/12nodes/
+48benchmark+12diagnostic, plus separate warmup cost. Do not choose weights by benchmark.
+GSM-Plus10552 record IDs share10551 question hashes; MultiIF896 complete English
+three-turn sessions,13 excluded with raw records/reasons. Rebuild source locks/manifests.
+Keep native coding8/math7/IF10 skill definitions; defer unmapped without paid teacher.
+Math Numina1.5 source->problem_type proportional50k,seed42; proof SFT allowed,
+auto-eval proofs excluded. Future50-per-skill development uses TRAIN only afterEXP001.
+One experiment handoff; all assets/images/receipts are prepared and accepted on the executing site. LocalCPU only.
+Real full-SFT/FSDP2/optimizer-resume/vLLM/official-container acceptance remains server work.

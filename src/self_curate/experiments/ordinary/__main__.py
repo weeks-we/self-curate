@@ -125,10 +125,30 @@ def main(argv=None):
     elif args.command=='bundle':
         root=Path(args.run).resolve();output=Path(args.output).resolve()
         if not (root/'complete.json').exists():raise ValueError('Only completed runs can be bundled')
+        completion=read(root/'complete.json')
+        from .backend import MockBackend
+        verifier=MockBackend()
+        for saved in completion.get('results',{}).values():
+            for result in saved.get('evaluations',{}).values():verifier.verify_result(result)
+        labels=completion.get('label_finalization')
+        if isinstance(labels,dict):
+            for path_key,hash_key in (('summary_path','summary_sha256'),('report_path','report_sha256')):
+                if sha(labels[path_key])!=labels[hash_key]:raise ValueError('Label report changed before bundling')
+            for domain in labels['domains'].values():
+                folder=Path(domain['path'])
+                if sha(folder/'publication.json')!=domain['publication_sha256']:raise ValueError('Label publication changed before bundling')
+                for name,checksum in read(folder/'publication.json')['files'].items():
+                    if not (folder/name).resolve().is_relative_to(folder.resolve()) or sha(folder/name)!=checksum:raise ValueError('Label snapshot changed before bundling')
+        if completion.get('nice'):
+            for saved in read(root/'nice/state.json')['branches'].values():
+                for result in saved.get('evaluations',{}).values():verifier.verify_result(result)
         allowed=('.json','.jsonl','.csv','.log','.md','.txt')
         with zipfile.ZipFile(output,'x',compression=zipfile.ZIP_DEFLATED) as archive:
             for path in sorted(root.rglob('*')):
-                if path.is_file() and path.suffix in allowed and 'training' not in path.relative_to(root).parts:
+                parts=path.relative_to(root).parts
+                if len(parts)>1 and parts[0]=='data-labels' and parts[1].startswith('pending-'):continue
+                training_log=path.name in ('events.jsonl','job.json','complete.json','trainable-parameters.json') or path.suffix=='.log'
+                if path.is_file() and path.suffix in allowed and ('training' not in parts or training_log):
                     archive.write(path,path.relative_to(root))
         with zipfile.ZipFile(output) as archive:
             if archive.testzip() is not None:raise ValueError('ZIP CRC verification failed')

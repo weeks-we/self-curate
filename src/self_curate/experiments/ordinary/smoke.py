@@ -20,7 +20,7 @@ def smoke(output):
     pools={}
     for domain in ('coding','math','if'):
         folder=root/domain;folder.mkdir()
-        values=[{'id':domain+str(i),'question_hash':digest([domain,i]),'skills':['a','b'],
+        values=[{'id':domain+str(i),'domain':domain,'source':{'split':'train','synthetic':True},'question_hash':digest([domain,i]),'skills':['a','b'],
             'messages':[{'role':'user','content':'Synthetic '+str(i)},
                         {'role':'assistant','content':'Synthetic answer'}]} for i in range(100)]
         jsonl(folder/'pool.jsonl',values)
@@ -45,11 +45,16 @@ def smoke(output):
     else:raise AssertionError('Interruption was not exercised')
     result=execute(root/'plan/plan.json',MockBackend(),resume=True)
     check('all branches recovered',read(result/'complete.json')['jobs']==18)
-    check('all 192 checkpoint-benchmark results',read(result/'complete.json')['evaluation_results']==192)
+    check('all 132 checkpoint-benchmark results',read(result/'complete.json')['evaluation_results']==132)
     state=read(result/'state.json')
+    from .common import rows
+    history=list(rows(result/'events.jsonl'))
+    first_train=next(i for i,e in enumerate(history) if e.get('event')=='pipeline_progress' and e.get('phase')=='train')
+    gate=next(i for i,e in enumerate(history) if e.get('event')=='initial_gate_passed')
+    check('All Initial benchmarks pass before any formal SFT',gate<first_train and read(result/'initial-complete.json')['result_groups']==12)
     for job in value['jobs']:
         completed=state['completed'][job['job_id']]
-        expected=1 if job['method']=='initial' else len(value['config']['evaluation']['epochs'])
+        expected=1 if job['method']=='initial' else job.get('epochs',len(value['config']['evaluation']['epochs']))
         check(job['job_id']+' checkpoint isolation',len(completed['evaluations'])==expected*len(job['benchmarks']))
     before=sha(result/'complete.json')
     execute(root/'plan/plan.json',MockBackend(),resume=True)
@@ -59,9 +64,14 @@ def smoke(output):
     else:raise AssertionError('Shortage silently duplicated tasks')
     import csv
     table=list(csv.DictReader((result/'summary.csv').open(encoding='utf-8')))
-    check('192 score/cost rows',len(table)==192)
+    check('132 score/cost rows',len(table)==132)
+    check('Initial exactly once on twelve benchmarks',len([r for r in table if r['method']=='initial'])==12)
+    for job in value['jobs']:
+        if job['method']=='initial':continue
+        reported={int(r['checkpoint'][-2:]) for r in table if r['job']==job['job_id']}
+        check(job['job_id']+' all saved epochs reported',reported==set(range(1,job['epochs']+1)))
     check('missing mock costs are blank',all(not r['train_input_tokens'] for r in table if r['checkpoint']!='initial'))
-    check('45 checkpoint training rows',len(list(csv.DictReader((result/'training_costs.csv').open(encoding='utf-8'))))==45)
+    check('30 checkpoint training rows',len(list(csv.DictReader((result/'training_costs.csv').open(encoding='utf-8'))))==30)
     check('report tables published',(result/'REPORT.md').exists() and (result/'scores_wide.csv').exists())
     _roles(root,checks)
     receipt={'passed':True,'checks':checks,'count':len(checks),'synthetic':True,

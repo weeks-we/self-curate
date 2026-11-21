@@ -16,7 +16,13 @@ def decode(value):
         return json.loads(value.replace('\\"','"'))
 
 
-def task(key, row):
+def missing_turn_fields(row):
+    # Official three-turn metric needs every prompt, constraint ID and kwargs cell.
+    return [key for key in ('turn_3_prompt','turn_3_instruction_id_list','turn_3_kwargs')
+            if row.get(key) is None or (isinstance(row.get(key),str) and not row[key].strip())]
+
+
+def task(key, row, *, source_revision=None, row_index=None):
     turns=None
     if key in ('math500','aime25','aime26'):
         question=row['problem']; gold=row['answer']
@@ -33,6 +39,7 @@ def task(key, row):
     elif key=='multi_if':
         if row.get('language')!='English':
             return None
+        if missing_turn_fields(row):return None
         turns=[decode(row[f'turn_{i}_prompt']) for i in (1,2,3)]
         if any(t.get('role')!='user' for t in turns):
             raise ValueError('Invalid Multi-IF user turn')
@@ -53,6 +60,8 @@ def task(key, row):
             prompt+='\n\nStarter code:\n'+row['starter_code']
         prompt+='\n\nReturn the complete Python code in a fenced code block.'
     identifier=str(row.get('task_id',row.get('unique_id',row.get('id',row.get('key',row.get('question_id',digest(question)))))))
+    if key=='gsm_plus':
+        identifier=digest({'revision':source_revision,'row_index':row_index,'record':row})
     if key=='livecodebench':
         identifier=str(row['platform'])+':'+identifier
     return {'id':key+':'+identifier,'benchmark':key,'question_hash':digest(normalize_question(question)),
@@ -90,23 +99,37 @@ def prepare_benchmarks(lock, bindings, output):
     for key,spec in lock['sources'].items():
         if spec.get('purpose')!='final_test':
             continue
-        values=[]
+        values=[];excluded=[];source_count=0;english_count=0
         evalplus=None
         if key in ('humaneval_plus','mbpp_plus'):
             asset=read(Path(bindings['evalplus_root'])/'manifest.json')[key]
             if sha(asset['path'])!=asset['sha256']:raise ValueError('EvalPlus cache checksum mismatch')
             source_rows=rows(asset['path']);evalplus=asset['path']
         else:source_rows=load_local(bindings['paths'][key],spec)
-        for row in source_rows:
-            value=task(key,row)
+        for index,row in enumerate(source_rows):
+            source_count+=1
+            if key=='multi_if' and row.get('language')=='English':
+                english_count+=1
+                missing=missing_turn_fields(row)
+                if missing:
+                    excluded.append({'row_index':index,'reason':'incomplete_three_turn_conversation','missing_fields':missing,'record_hash':digest(row),'raw':row})
+                    continue
+            value=task(key,row,source_revision=spec.get('revision'),row_index=index)
             if value is not None:
                 values.append(value)
         if not values or len({v['id'] for v in values})!=len(values):
             raise ValueError('Empty/duplicate benchmark IDs: '+key)
+        expected=spec.get('expected_count')
+        if expected is not None and len(values)!=expected:raise ValueError('Pinned benchmark denominator changed: '+key)
+        if key=='multi_if' and spec.get('expected_english_records') is not None and (english_count!=spec['expected_english_records'] or len(excluded)!=spec['expected_excluded_records']):raise ValueError('Multi-IF complete-turn exclusion scope changed')
         file=output/(key+'.jsonl')
         jsonl(file,values)
         result[key]={'path':str(file.resolve()),'sha256':sha(file),'count':len(values),
                      'source':spec,'ids':[v['id'] for v in values]}
+        if key=='multi_if':
+            excluded_file=output/'multi_if-exclusions.jsonl';jsonl(excluded_file,excluded)
+            result[key].update(scope='English_complete_three_turns',source_records=source_count,english_records=english_count,excluded_count=len(excluded),excluded_path=str(excluded_file.resolve()),excluded_sha256=sha(excluded_file),denominator=len(values))
+        if key=='gsm_plus':result[key].update(identity_policy='revision_row_and_full_record',denominator=len(values),question_identity='shared_normalized_question_hash_for_isolation')
         if evalplus:
             result[key]['evalplus_data']=evalplus
             result[key]['evalplus_sha256']=sha(evalplus)

@@ -1,4 +1,6 @@
-> 最新2026-11-21：NICE已并入EXP001；A完整交接见docs/HANDOFF_A_EXP001_ZH.md，B测试交接见docs/HANDOFF_B_ENV_ACCEPTANCE_ZH.md。普通两LR草案33分支/132结果，NICE另加4分支/60结果；旧单LR/旧单独NICE目录文字由新交接覆盖。
+> 当前EXP001及NICE采用全参SFT、LR5e-6/1e-5、按方法独立epoch与完成分支清理。实验配置与执行任务以[HANDOFF](HANDOFF.md)及[当前总表](EXP001_QWEN35_9B_RECIPE_AND_ENV_ZH.md)为准；下文旧实验数字仅为历史说明，通用模块契约保持不变。
+
+> 当前EXP001执行以[唯一交接](HANDOFF_EXP001_ZH.md)为准：Initial先于训练，coding NICE最后；历史数字不覆盖当前配置。
 
 > 2026-11-21：每个benchmark只测最终epoch3一次；仍保存3份训练checkpoint。EXP001共72组测评。最新执行见docs/HANDOFF.md与docs/BENCHMARK_OFFICIAL_CHECK_20261121_ZH.md。
 

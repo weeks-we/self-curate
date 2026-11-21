@@ -4,7 +4,7 @@
   "domain": "coding",
   "seed": 42,
   "tasks": 20,
-  "rollouts_per_task": 4,
+  "rollouts_per_task": 20,
   "candidates": 3000,
   "select_per_group": 1000,
   "selection": "bottom_and_top_no_middle",
@@ -18,8 +18,8 @@
   "training_overrides": {
     "epochs": 1,
     "global_batch_size": 8,
-    "micro_batch_size": 2,
-    "gradient_accumulation_steps": 1,
+    "micro_batch_size": 1,
+    "gradient_accumulation_steps": 2,
     "save_strategy": "no",
     "save_total_limit": 3,
     "save_at_fractions": [
@@ -30,17 +30,15 @@
     "loss_reduction": "sample_mean",
     "adam_epsilon": 1e-08,
     "max_grad_norm": 1.0,
-    "lora_rank": 16,
-    "lora_alpha": 32,
-    "lora_dropout": 0.0,
     "world_size": 4,
     "lr_scheduler_type": "cosine",
-    "warmup_ratio": 0.03
+    "warmup_ratio": 0.03,
+    "method": "full"
   },
   "rollout": {
-    "temperature": 1.0,
-    "top_p": 1.0,
-    "top_k": 0,
+    "temperature": 1.2,
+    "top_p": 0.95,
+    "top_k": 50,
     "max_new_tokens": 4096,
     "max_model_len": 16384,
     "thinking": false,
@@ -50,11 +48,15 @@
     "projection_dimension": 8192,
     "projection_seed": 42,
     "adam_epsilon": 1e-08,
-    "max_grad_norm": 1.0,
     "candidate_reduction": "assistant_token_mean",
-    "target_reduction": "generated_token_sum_reward_divided_by_4",
-    "zero_target": "keep_zero_in_fixed_20_task_denominator",
-    "optimizer_step": false
+    "target_reduction": "generated_token_sum_reward_divided_by_M",
+    "zero_target": "retain_zero_subtasks_in_fixed_20_task_set",
+    "optimizer_step": false,
+    "subtask_aggregation": "max",
+    "gradient_clipping": false,
+    "adam_bias_correction": false,
+    "adam_epsilon_placement": "inside_sqrt",
+    "projection": "count_sketch_streaming"
   },
   "evaluation": {
     "checkpoints": "all_three_progress_points",
@@ -76,6 +78,16 @@
     "train": false,
     "evaluate": false
   },
-  "training_reference_note": "one epoch/r16/alpha32/global8 preserved; two shared LR5e-5/1e-4; 4-GPU lane micro2; same125 updates",
-  "recipe_scope": "EXP001 NICE only; no inheritance to future algorithm experiments"
+  "training_reference_note": "Full SFT; shared LR5e-6/1e-5; 4GPU x micro1 x accumulation2 = global8; one epoch; confirmed20rollouts/task",
+  "recipe_scope": "EXP001 NICE only; no inheritance to future algorithm experiments",
+  "rollout_count_confirmed": true,
+  "warmup": {
+    "enabled": true,
+    "status": "implemented_cpu_checked_requires_server_smoke",
+    "epochs": 4,
+    "candidate_fraction": 0.2,
+    "learning_rate": 5e-06,
+    "scoring_checkpoints": "last_only",
+    "reset_selected_training_to_base": true
+  }
 }

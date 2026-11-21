@@ -117,5 +117,20 @@
       2,
       3
     ]
+  },
+  "exp001_training_override": {
+    "method": "full",
+    "epochs_by_method": {
+      "full": 1,
+      "random05": 3,
+      "random10": 2,
+      "random20": 2,
+      "random30": 2
+    },
+    "learning_rates": [
+      5e-06,
+      1e-05
+    ],
+    "inherits_to_future_experiments": false
   }
 }

@@ -1,8 +1,8 @@
-"""HF Trainer + Accelerate FSDP/PEFT, response-only supervision, native checkpoint resume."""
+"""HF Trainer + Accelerate full-parameter FSDP2, response-only supervision, native checkpoint resume."""
 import os
 from pathlib import Path
 import time
-from self_curate.experiments.ordinary.common import digest, read, rows, write, sha, event
+from self_curate.experiments.ordinary.common import digest, read, rows, write, sha, event, run_id
 
 
 def encode_example(record, tokenizer, max_length):
@@ -27,7 +27,6 @@ def train(job, *, resume=False):
     from accelerate import PartialState
     from transformers import (AutoTokenizer, AutoModelForCausalLM, AutoModelForImageTextToText,
                               Trainer, TrainingArguments, TrainerCallback, set_seed)
-    from peft import LoraConfig, get_peft_model
     from transformers.trainer_utils import get_last_checkpoint
     from self_curate.training.recovery import lease
     job = read(job) if not isinstance(job, dict) else job
@@ -86,9 +85,9 @@ def train(job, *, resume=False):
              cache_file_name=str((cache/'encoded.arrow').resolve()),
              num_proc=cfg['dataloader_num_workers'],load_from_cache_file=True,
              desc='Encode frozen ordinary subset')
-    from self_curate.training.lora import build
+    from self_curate.training.ordinary_model import build
     model,targets=build(job)
-    if rank==0:write(output/'lora-targets.json',{'names':targets,'count':len(targets),
+    if rank==0:write(output/'trainable-parameters.json',{'names':targets,'count':len(targets),
         'trainable_parameters':sum(p.numel() for p in model.parameters() if p.requires_grad)})
     if cfg['gradient_checkpointing']:
         model.enable_input_require_grads()
@@ -105,7 +104,7 @@ def train(job, *, resume=False):
         raise ValueError('Resume requires checkpoint accounting receipt')
     # Device counters are reduced only at publication: no per-microbatch .item() sync.
     counts=torch.zeros(4,dtype=torch.int64,device=state.device)
-    session_id=__import__('uuid').uuid4().hex[:12]
+    session_id=os.environ.get('SELF_CURATE_SESSION_ID') or run_id()
     receipt_base={k:int(previous.get(k,0)) for k in
                   ('sample_exposures','input_tokens','supervised_tokens','micro_batches')}
     previous_elapsed=float(previous.get('train_wall_seconds',0))
@@ -197,16 +196,18 @@ def train(job, *, resume=False):
         event(output/'ranks'/str(rank),'train_session_exit',session_id=session_id,
               rank_session_counts=dict(zip(receipt_base,counts.tolist())),elapsed_seconds=time.monotonic()-started)
 
-    trainer.save_model(str(output/'final'))
     trainer.save_state()
     if rank == 0:
-        tokenizer.save_pretrained(output/'final')
         from self_curate.experiments.ordinary.epoch_checkpoints import collect
         from self_curate.experiments.ordinary.epoch_checkpoints import collect_progress
-        checkpoints=collect_progress(output,planned_steps) if planned_steps else collect(output,int(cfg['epochs']))
+        if cfg.get('retain_last_epoch_only'):
+            from self_curate.experiments.ordinary.epoch_checkpoints import collect_last
+            checkpoints=collect_last(output,int(cfg['epochs']))
+        else:checkpoints=collect_progress(output,planned_steps) if planned_steps else collect(output,int(cfg['epochs']))
+        for item in checkpoints:tokenizer.save_pretrained(item['path'])
         write(output/'complete.json',{'epochs':cfg['epochs'],'epoch_checkpoints':checkpoints,'job_hash':digest(identity),'examples':len(encoded),
               'supervised_tokens_per_epoch':supervised,'input_tokens_per_epoch':sum(encoded['length']),
-              'elapsed_seconds':time.monotonic()-started,'metrics':result.metrics,'adapter':str((output/'final').resolve()),
+              'elapsed_seconds':time.monotonic()-started,'metrics':result.metrics,'adapter':checkpoints[-1]['path'],
               'resume_checkpoint':checkpoint,'global_batch_size':effective})
 
 

@@ -210,7 +210,9 @@
       "allow_patterns": [
         "README.md",
         "data/test-00000-of-00001.jsonl"
-      ]
+      ],
+      "expected_count": 10552,
+      "record_identity": "revision_row_full_record"
     },
     "ifeval": {
       "kind": "dataset",
@@ -251,7 +253,11 @@
       "allow_patterns": [
         "README.md",
         "multiIF_20241018.csv"
-      ]
+      ],
+      "expected_count": 896,
+      "expected_english_records": 909,
+      "expected_excluded_records": 13,
+      "scope": "English_complete_three_turns"
     },
     "evalplus_grader": {
       "kind": "git",

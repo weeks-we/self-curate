@@ -5,7 +5,7 @@ import subprocess
 import sys
 import time
 import urllib.request
-from .common import digest, read, write, sha, event
+from .common import digest, read, write, sha, event, run_id
 
 
 class MockBackend:
@@ -78,15 +78,21 @@ class ServerBackend:
             if saved['job_hash']!=digest({k:v for k,v in spec.items() if k!='output'}):
                 raise ValueError('Completed training identity changed')
         else:
-            env=dict(os.environ,CUDA_VISIBLE_DEVICES=','.join(spec['gpu_uuids']),HF_HUB_OFFLINE='1',
+            from .gpu_ownership import assert_idle
+            assert_idle(spec['gpu_uuids'])
+            attempt_id=run_id()
+            env=dict(os.environ,SELF_CURATE_SESSION_ID=attempt_id,CUDA_VISIBLE_DEVICES=','.join(spec['gpu_uuids']),HF_HUB_OFFLINE='1',
                      TRANSFORMERS_OFFLINE='1',HF_DATASETS_OFFLINE='1',TOKENIZERS_PARALLELISM='false',OMP_NUM_THREADS='2',MKL_NUM_THREADS='2')
             command=[sys.executable,'-m','torch.distributed.run','--standalone','--nproc_per_node='+str(world),
                      '-m','self_curate.training.ordinary','--job',str(job_file)]
             if resume and any(output.glob('checkpoint-*')):
                 command.append('--resume')
-            log=output.parent/('train-resume.log' if resume else 'train.log')
+            logs=output.parent/'logs'/attempt_id;logs.mkdir(parents=True,exist_ok=True)
+            write(logs/'attempt.json',{'session_id':attempt_id,'resume':resume,'job_hash':digest({k:v for k,v in spec.items() if k!='output'}),'gpu_uuids':spec['gpu_uuids'],'synthetic':False})
+            log=logs/'train.log'
             with log.open('a',encoding='utf-8') as stream:
                 self.training_process=subprocess.Popen(command,env=env,stdout=stream,stderr=subprocess.STDOUT,start_new_session=os.name!='nt')
+                attempt=read(logs/'attempt.json');attempt['pid']=self.training_process.pid;write(logs/'attempt.json',attempt)
                 try:
                     while self.training_process.poll() is None:
                         if getattr(self,'cancel_event',None) is not None and self.cancel_event.is_set():
@@ -106,6 +112,10 @@ class ServerBackend:
             stages.append({'epoch':checkpoint['epoch'],'global_step':checkpoint['global_step'],'progress':checkpoint.get('progress'),'model':{**initial,'identity':checkpoint_identity,
                 'base_identity':initial['identity'],'adapter':str(path),
                 'training_cost':read(path/'training-cost.json')}})
+        if config['training']['method']=='full':
+            for item in stages:
+                item['model'].update(base_path=item['model']['adapter'],adapter=None,full_checkpoint=True)
+            return {**stages[-1]['model'],'epoch_checkpoints':stages}
         return {**initial,'identity':identity,'base_identity':initial['identity'],'adapter':str(adapter),
                 'epoch_checkpoints':stages}
     def fork_lane(self,index):
@@ -161,21 +171,25 @@ class ServerBackend:
             return
         self.stop()
         cfg=config['evaluation']; gpu_ids=config['hardware']['gpu_uuids']
+        from .gpu_ownership import assert_idle
+        assert_idle(gpu_ids)
         if cfg['replicas'] not in (4,8) or len(gpu_ids)!=cfg['replicas'] or cfg['tensor_parallel_size']!=1:
             raise ValueError('Ordinary 9B serving uses eight single-GPU replicas')
         parser='qwen3_coder' if config['model'].startswith('qwen') else 'llama3_json'
+        logs=Path(output)/'logs'/run_id();logs.mkdir(parents=True,exist_ok=True)
+        write(logs/'serving.json',{'model_identity':model['identity'],'gpu_uuids':gpu_ids,'replicas':cfg['replicas'],'synthetic':False})
         for index,gpu in enumerate(gpu_ids):
-            log=(Path(output)/f'vllm-{index}.log').open('a',encoding='utf-8');self.logs.append(log)
+            log=(logs/f'vllm-{index}.log').open('a',encoding='utf-8');self.logs.append(log)
             command=[sys.executable,'-m','vllm.entrypoints.openai.api_server','--model',model['base_path'],
-                     '--served-model-name','target-qwen9b','--port',str(getattr(self,'port_base',8000)+index),'--host','127.0.0.1',
+                     '--dtype','bfloat16','--served-model-name','target-qwen9b','--port',str(getattr(self,'port_base',8000)+index),'--host','127.0.0.1',
                      '--tensor-parallel-size','1','--max-model-len',str(cfg['max_model_len']),
                      '--max-num-seqs',str(cfg['max_num_seqs_per_replica']),
                      '--gpu-memory-utilization',str(cfg['gpu_memory_utilization']),
                      '--enable-auto-tool-choice','--tool-call-parser',parser,
-                     '--max-num-batched-tokens',str(cfg.get('max_num_batched_tokens',8192)),
-                     '--enable-lora','--max-lora-rank',str(cfg.get('max_lora_rank',64))]
+                     '--max-num-batched-tokens',str(cfg.get('max_num_batched_tokens',8192))]
             if cfg.get('enable_chunked_prefill',True):command+=['--enable-chunked-prefill']
             if model['adapter']:
+                command+=['--enable-lora','--max-lora-rank',str(cfg.get('max_lora_rank',64))]
                 command+=['--lora-modules','selected='+model['adapter']]
             env=dict(os.environ,CUDA_VISIBLE_DEVICES=gpu,HF_HUB_OFFLINE='1',TRANSFORMERS_OFFLINE='1',VLLM_ALLOW_RUNTIME_LORA_UPDATING='True')
             self.processes.append(subprocess.Popen(command,env=env,stdout=log,stderr=subprocess.STDOUT,start_new_session=os.name!='nt'))
@@ -250,13 +264,14 @@ class ServerBackend:
         command=ticket['command'];evaluation_started=ticket['evaluation_started']
         grading_started=time.monotonic()
         from .grader_process import run as run_grader
-        run_grader(command,output/'grader.log',cancel=getattr(self,'cancel_event',None))
+        grader_log=output/'logs'/run_id()/'grader.log';grader_log.parent.mkdir(parents=True,exist_ok=True)
+        run_grader(command,grader_log,cancel=getattr(self,'cancel_event',None))
         usage=read(generation/'generation.json')
         cost=output/'evaluation-cost.json'
         write(cost,{'schema':'evaluation-cost-v1','synthetic':False,'model_identity':ticket['model_identity'],
             'input_tokens':usage['input_tokens'],'output_tokens':usage['output_tokens'],
             'generation_wall_seconds':usage['wall_seconds'],'summed_request_seconds':usage['summed_request_seconds'],
-            'grading_wall_seconds':time.monotonic()-grading_started,
+            'grader_log':str(grader_log.resolve()),'grading_wall_seconds':time.monotonic()-grading_started,
             'evaluation_wall_seconds':time.monotonic()-evaluation_started,'monetary_cost':None,
             'generation_receipt':str((generation/'generation.json').resolve()),
             'generation_receipt_sha256':sha(generation/'generation.json'),
@@ -265,7 +280,12 @@ class ServerBackend:
     verify_result=MockBackend.verify_result
 
     def verify_model(self,model):
-        if model['adapter']:
+        if model.get('full_checkpoint'):
+            root=Path(model['base_path'])
+            if model['base_identity'] not in {v['model_hash'] for v in self.bindings['models'].values()}:raise ValueError('Full SFT base identity changed')
+            observed=digest({'base_identity':model['base_identity'],'adapter_files':{str(p.relative_to(root)):sha(p) for p in sorted(root.rglob('*')) if p.is_file()}})
+            if observed!=model['identity']:raise ValueError('Full checkpoint changed or missing')
+        elif model['adapter']:
             root=Path(model['adapter'])
             if model['base_identity'] not in {v['model_hash'] for v in self.bindings['models'].values()}:
                 raise ValueError('Adapter base identity changed')

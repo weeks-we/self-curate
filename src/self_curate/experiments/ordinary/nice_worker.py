@@ -1,4 +1,4 @@
-"""Independent GPU shards: exact HF rollouts or frozen-LoRA backward, never DDP/step."""
+"""Independent GPU shards: exact HF rollouts or frozen-full-model backward, never DDP/step."""
 import argparse
 import hashlib
 import os
@@ -64,7 +64,7 @@ def run(job):
     import torch
     import numpy as np
     from transformers import AutoTokenizer,set_seed
-    from self_curate.training.lora import build
+    from self_curate.training.ordinary_model import build
     from self_curate.training.ordinary import encode_example
     from self_curate.preparation.ordinary_tokenization import NonThinkingTokenizer,renderer
     stage_started=time.monotonic()
@@ -89,6 +89,12 @@ def run(job):
     tokenizer_identity=digest({'tokenizer':tokenizer.backend_tokenizer.to_str(),'template':tokenizer.chat_template,'thinking':False})
     write(output/'coordinates.json',{'hash':coordinates,'initial_adapter_hash':before,'model_hash':job['model_hash'],
         'tokenizer_identity':tokenizer_identity,'parameters':sum(p.numel() for _,p in parameters)})
+    moments=None
+    if job.get('optimizer_state'):
+        receipt=job['optimizer_state']
+        if sha(receipt['path'])!=receipt['sha256']:raise ValueError('Warmup optimizer checksum mismatch')
+        moments=torch.load(receipt['path'],map_location='cpu',mmap=True,weights_only=True)['state']
+        if not moments or not all(isinstance(k,str) for k in moments):raise ValueError('NICE requires canonical named FSDP2 optimizer state')
     results=[];started=time.monotonic()
     event(output,'worker_session_start',mode=job['mode'],model_load_seconds=started-stage_started)
     if job['mode']=='gradient':
@@ -143,7 +149,8 @@ def run(job):
             loss=token_loss(model,encoded['input_ids'],encoded['labels'],reduction,'cuda:0')
             loss.backward()
             cfg=job['score']
-            raw,adam,norm=projected_gradients(parameters,cfg['projection_dimension'],cfg['projection_seed'],cfg['adam_epsilon'],cfg['max_grad_norm'])
+            from .nice_projection import project
+            raw,adam,norm=project(parameters,cfg['projection_dimension'],cfg['projection_seed'],cfg['adam_epsilon'],moments= moments,betas=(job['training']['adam_beta1'],job['training']['adam_beta2']))
             if record['kind']=='target' and record['weight']!=1:raw*=record['weight']
             vector=output/(digest(record['id'])+'.npz')
             np.savez_compressed(vector,raw=raw,adam=adam if record['kind']=='candidate' else np.zeros_like(adam))

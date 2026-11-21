@@ -37,7 +37,7 @@ def prepare(main,pool,output,*,synthetic=False):
     cfg=config_for(main);rates=learning_rates(main)
     from .configuration import nice as validate_nice_config
     validate_nice_config(main,cfg)
-    if cfg['schema']!='ordinary-nice-v1' or cfg['tasks']!=20 or cfg['rollouts_per_task']!=4 or cfg['candidates']!=3000 or cfg['select_per_group']!=1000:
+    if cfg['schema']!='ordinary-nice-v1' or cfg['tasks']!=20 or not isinstance(cfg['rollouts_per_task'],int) or cfg['rollouts_per_task']<1 or cfg['candidates']!=3000 or cfg['select_per_group']!=1000:
         raise ValueError('NICE frozen 20/4/3000/1000 design mismatch')
     if cfg['epochs']!=1 or cfg['model']!='qwen9b':raise ValueError('NICE requires Qwen9B and one epoch')
     root=Path(output)
@@ -95,9 +95,11 @@ def worker_stage(plan,backend,records,output,mode,*,probe=False):
                     'coordinates':'synthetic','initial_adapter_hash':'synthetic','synthetic':True}
             result.append(value)
         return result
-    backend.stop();main=plan['main'];initial=backend.initial(main)
+    backend.stop();main=plan['main'];initial=plan.get('scoring_reference') or backend.initial(main)
     uuids=main['hardware']['gpu_uuids']
     if len(uuids)!=8 or len(set(uuids))!=8 or not all(u.startswith('GPU-') for u in uuids):raise ValueError('NICE needs eight authorized GPU UUIDs')
+    from .gpu_ownership import assert_idle
+    assert_idle(uuids)
     children=[];streams=[]
     try:
         for rank,gpu in enumerate(uuids[:min(8,len(records))]):
@@ -106,6 +108,7 @@ def worker_stage(plan,backend,records,output,mode,*,probe=False):
             job={'execution':'server','approved':True if probe else main['approved'],
                 'training':{**main['training'],**plan['nice']['training_overrides']},
                 'rollout':{**plan['nice']['rollout'],'max_new_tokens':plan['nice']['gradient_smoke']['max_new_tokens'] if probe else plan['nice']['rollout']['max_new_tokens']},
+                'optimizer_state':plan.get('scoring_optimizer'),
                 'score':plan['nice']['score'],'seed':plan['nice']['seed'],'mode':mode,'gpu_uuid':gpu,
                 'model_path':initial['base_path'],'model_hash':initial['identity'],'loader':initial['loader'],
                 'records':str(file.resolve()),'records_sha256':sha(file),'source_code_hash':plan['source_code_hash'],
@@ -160,12 +163,11 @@ def score_and_select(plan,gradient_records,output):
                 by_id[record['id']]=(data['raw'].copy(),data['adam'].copy())
     if set(by_id)!={r['id'] for r in candidates}:raise ValueError('Incomplete candidate gradients')
     task_matrix=np.asarray([normalize(v) for v in targets.values()])
-    direction=task_matrix.mean(axis=0)  # NEVER renormalize this mean; zero tasks retain fixed denominator.
     scores=[]
     for record in candidates:
         raw,adam=by_id[record['id']]
-        scores.append({'id':record['id'],'score':float(normalize(adam)@direction),
-                       'raw_score':float(normalize(raw)@direction)})
+        scores.append({'id':record['id'],'score':float((task_matrix@normalize(adam)).max()),
+                       'raw_score':float((task_matrix@normalize(raw)).max())})
     scores.sort(key=lambda r:(r['score'],r['id']))
     if not all(math.isfinite(r['score']) for r in scores):raise ValueError('Nonfinite NICE score')
     if not any(np.linalg.norm(v)>1e-12 for v in targets.values()):
@@ -178,16 +180,16 @@ def score_and_select(plan,gradient_records,output):
         path=root/(group+'.jsonl');jsonl(path,(mapping[i] for i in ids))
         files[group]={'data':str(path.resolve()),'data_sha256':sha(path),'ids':ids,'count':len(ids)}
     write(root/'scores.json',{'scores':scores,'target_norms':{k:float(np.linalg.norm(v)) for k,v in targets.items()},
-          'fixed_task_denominator':len(tasks),'zero_tasks':int(sum(np.linalg.norm(v)<=1e-12 for v in targets.values())),'synthetic':plan['synthetic']})
+          'subtask_aggregation':'max','scoring_checkpoint_count':1,'fixed_task_count':len(tasks),'target_mc_denominator':plan['nice']['rollouts_per_task'],'task_averaging':False,'zero_tasks':int(sum(np.linalg.norm(v)<=1e-12 for v in targets.values())),'synthetic':plan['synthetic']})
     write(root/'selections.json',files)
     return files
 
 
 def probe_identity(plan,backend):
     settings={**plan['main']['training'],**plan['nice']['training_overrides']}
-    keys=('lora_rank','lora_alpha','lora_dropout','lora_target_modules','max_length','gradient_checkpointing')
+    keys=('method','max_length','gradient_checkpointing','parameter_scope')
     return digest({'model':backend.initial(plan['main'])['identity'],'pool':plan['pool_sha256'],
-                   'training':{k:settings[k] for k in keys},'score':plan['nice']['score'],
+                   'training':{k:settings.get(k) for k in keys},'score':plan['nice']['score'],
                    'seed':plan['nice']['seed'],'source':plan['source_code_hash']})
 
 
@@ -199,7 +201,7 @@ def validate_gradient_receipt(plan,backend):
         raise ValueError('NICE requires a local-environment gradient-smoke receipt with matching checksum')
     receipt=read(path)
     if not receipt.get('passed') or receipt.get('synthetic') or receipt.get('probe_identity')!=probe_identity(plan,backend):
-        raise ValueError('NICE gradient-smoke did not verify these model/data/LoRA/source identities')
+        raise ValueError('NICE gradient-smoke did not verify these model/data/full-parameter/source identities')
     if receipt.get('asset_seal_hash')!=bindings['asset_seal_hash']:
         raise ValueError('NICE gradient-smoke used different assets')
 
@@ -218,6 +220,7 @@ def execute(plan_file,backend,output,*,resume=False,gradient_smoke=False):
     from .epoch_checkpoints import progress_steps
     plan=read(plan_file);_check(plan,backend)
     if backend.kind=='real' and not gradient_smoke and not plan['main']['approved']:raise ValueError('Approve formal experiment parameters first')
+    if backend.kind=='real' and not gradient_smoke and not plan['nice'].get('rollout_count_confirmed'):raise ValueError('Confirm NICE rollouts_per_task before formal execution; paper uses20 generally/500 HumanEval')
     if not gradient_smoke:validate_gradient_receipt(plan,backend)
     root=Path(output);root.mkdir(parents=True,exist_ok=True)
     with lease(root/'.lease'):
@@ -231,7 +234,12 @@ def execute(plan_file,backend,output,*,resume=False,gradient_smoke=False):
             if read(root/'complete.json')['plan_hash']!=plan['plan_hash']:raise ValueError('NICE completion identity changed')
             for saved in state['branches'].values():
                 if hasattr(backend,'verify_model'):
-                    for stage in saved['model']['epoch_checkpoints']:backend.verify_model(stage['model'])
+                    retirement=saved.get('retirement')
+                    if retirement:
+                        receipt=read(retirement['path'])
+                        if sha(retirement['path'])!=retirement['sha256'] or receipt['status']!='retired' or receipt['evaluation_hash']!=digest(saved['evaluations']):raise ValueError('Retirement receipt changed')
+                    else:
+                        for stage in saved['model']['epoch_checkpoints']:backend.verify_model(stage['model'])
                 for result in saved['evaluations'].values():backend.verify_result(result)
             for selection in state['selections'].values():
                 if sha(selection['data'])!=selection['data_sha256']:raise ValueError('NICE subset changed')
@@ -254,13 +262,17 @@ def execute(plan_file,backend,output,*,resume=False,gradient_smoke=False):
             # Mock deliberately alternates rewards; canonical control must always pass in real runs.
             if backend.kind=='real' and not all(r['correct'] for r in graded):raise ValueError('Frozen NICE tasks failed canonical grader preflight; do not replace by model scores')
             state['canonical_verified']=True;write(root/'state.json',state)
+        if not gradient_smoke and plan['nice'].get('warmup',{}).get('enabled'):
+            from .nice_warmup import prepare_reference
+            reference=prepare_reference(plan,backend,root/'warmup',resume=resume)
+            plan={**plan,**reference}
         phase('rollouts')
         rollouts=worker_stage(plan,backend,expanded,root/'rollouts','rollout',probe=gradient_smoke)
         if len(rollouts)!=len(expanded):raise ValueError('Missing or duplicate NICE rollouts')
         rewards={r['id']:1 for r in rollouts} if gradient_smoke else {r['id']:int(r['correct']) for r in grade_records(backend,expanded,rollouts,root/'rollout-grading')}
         if set(rewards)!={r['id'] for r in expanded}:raise ValueError('Incomplete fixed rollout rewards')
         gradients=[{'id':r['id'],'kind':'target','parent_task_id':r['parent_task_id'],'replay':r,
-                    'weight':rewards[r['id']]/(1 if gradient_smoke else 4)} for r in rollouts if rewards[r['id']]]
+                    'weight':rewards[r['id']]/(1 if gradient_smoke else plan['nice']['rollouts_per_task'])} for r in rollouts if rewards[r['id']]]
         gradients += [{'id':r['id'],'kind':'candidate','record':r} for r in candidates]
         phase('gradients')
         vectors=worker_stage(plan,backend,gradients,root/'gradients','gradient',probe=gradient_smoke)
@@ -345,7 +357,7 @@ def report(plan,state,root):
                                'count':grade.get('count'),'correct':grade.get('correct'),'result_path':result['path']})
     fields=list(dict.fromkeys(k for r in scores for k in r));table(root/'summary.csv',scores,fields)
     table(root/'training_costs.csv',costs,list(dict.fromkeys(k for r in costs for k in r)))
-    (root/'REPORT.md').write_text('# NICE validation\n\n20 held-out training tasks, 4 rollouts each, 3000 candidates, bottom/top1000; '+
+    (root/'REPORT.md').write_text('# NICE validation\n\n20 held-out training tasks, '+str(plan['nice']['rollouts_per_task'])+' rollouts each, single scoring checkpoint, max task cosine, 3000 candidates, bottom/top1000; '+
         '4 independent one-epoch SFT branches, 12 progress checkpoints, 60 evaluation groups.\n'+
         'Original 20-task scores are diagnostic and not independent generalization. No checkpoint selection by benchmark.\n'+
         'See summary.csv and training_costs.csv; synthetic values are not research measurements.\n',encoding='utf-8')

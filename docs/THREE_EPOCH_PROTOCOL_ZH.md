@@ -1,4 +1,6 @@
-> 最新2026-11-21：NICE已并入EXP001；A完整交接见docs/HANDOFF_A_EXP001_ZH.md，B测试交接见docs/HANDOFF_B_ENV_ACCEPTANCE_ZH.md。普通两LR草案33分支/132结果，NICE另加4分支/60结果；旧单LR/旧单独NICE目录文字由新交接覆盖。
+> 2026-11-21 EXP001覆盖条款：全参SFT，LR5e-6/1e-5；Full1、Random5%3、Random10/20/30%2epoch，逐epoch测评，完成分支清理checkpoint。此处旧统一3epoch／LoRA说明不适用于当前EXP001；见[当前总表](EXP001_QWEN35_9B_RECIPE_AND_ENV_ZH.md)。未来实验规则不由本次自动继承。
+
+> 当前EXP001执行以[唯一交接](HANDOFF_EXP001_ZH.md)为准：Initial先于训练，coding NICE最后；历史数字不覆盖当前配置。
 
 > 2026-11-21用户变更：保存全部3个epoch，只测epoch3；72组测评。以下旧逐epoch测评叙述由 [最新核查](BENCHMARK_OFFICIAL_CHECK_20261121_ZH.md) 覆盖。
 

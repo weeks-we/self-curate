@@ -3,6 +3,19 @@ from pathlib import Path
 from .common import read
 
 
+def has_weights(folder):
+    folder=Path(folder)
+    if (folder/'adapter_config.json').is_file():
+        return any((folder/n).is_file() for n in ('adapter_model.safetensors','adapter_model.bin'))
+    if not (folder/'config.json').is_file():return False
+    if any((folder/n).is_file() for n in ('model.safetensors','pytorch_model.bin')):return True
+    for name in ('model.safetensors.index.json','pytorch_model.bin.index.json'):
+        if (folder/name).is_file():
+            mapping=read(folder/name)['weight_map']
+            return bool(mapping) and all((folder/n).resolve().is_relative_to(folder.resolve()) and (folder/n).is_file() for n in set(mapping.values()))
+    return False
+
+
 def collect(output,epochs):
     root=Path(output).resolve();found={}
     for folder in root.glob('checkpoint-*'):
@@ -14,11 +27,20 @@ def collect(output,epochs):
             raise ValueError('Expected whole-epoch native checkpoint')
         epoch=int(round(epoch))
         if epoch in found or folder.name!='checkpoint-'+str(step):raise ValueError('Ambiguous checkpoint identity')
-        if not (folder/'adapter_config.json').is_file() or not any((folder/name).is_file() for name in ('adapter_model.safetensors','adapter_model.bin')):
+        if not has_weights(folder):
             raise ValueError('Epoch adapter files are missing')
         found[epoch]={'epoch':epoch,'global_step':step,'path':str(folder.resolve())}
     if set(found)!=set(range(1,epochs+1)):raise ValueError('Missing or unexpected epoch checkpoints')
     return [found[i] for i in range(1,epochs+1)]
+
+
+def collect_last(output,epoch):
+    root=Path(output).resolve();folders=list(root.glob('checkpoint-*'))
+    if len(folders)!=1:raise ValueError('Warmup must retain exactly the last epoch checkpoint')
+    folder=folders[0];state=read(folder/'trainer_state.json')
+    if not folder.resolve().is_relative_to(root) or not has_weights(folder) or abs(state['epoch']-epoch)>1e-6 or folder.name!='checkpoint-'+str(state['global_step']):
+        raise ValueError('Incomplete last warmup checkpoint')
+    return [{'epoch':epoch,'global_step':state['global_step'],'path':str(folder.resolve())}]
 
 
 def progress_steps(count,global_batch,fractions):
@@ -39,7 +61,7 @@ def collect_progress(output,steps):
         folder=root/('checkpoint-'+str(step))
         state=read(folder/'trainer_state.json')
         if state['global_step']!=step:raise ValueError('Progress checkpoint step mismatch')
-        if not (folder/'adapter_config.json').is_file() or not any((folder/n).exists() for n in ('adapter_model.safetensors','adapter_model.bin')):
+        if not has_weights(folder):
             raise ValueError('Missing progress adapter')
         result.append({'epoch':state['epoch'],'global_step':step,'path':str(folder),
                        'progress':step/steps[-1]})
@@ -62,7 +84,7 @@ def resumable_checkpoint(output,*,world_size=8):
         optimizer=any(p.name.startswith('optimizer') for p in folder.iterdir())
         if not optimizer or not (folder/'scheduler.pt').exists() or not all((folder/f'rng_state_{i}.pth').exists() for i in range(world_size)):
             raise ValueError('Published checkpoint lost optimizer/scheduler/matching-rank RNG state')
-        if not (folder/'adapter_config.json').exists() or not any((folder/n).exists() for n in ('adapter_model.safetensors','adapter_model.bin')):
+        if not has_weights(folder):
             raise ValueError('Published checkpoint adapter is missing')
         valid.append((step,str(folder)))
     if not valid:raise ValueError('No complete native checkpoint; incomplete saves retained separately. Restart branch explicitly, never resume adapter only.')

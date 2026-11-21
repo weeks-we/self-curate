@@ -9,7 +9,7 @@ from .common import write,sha,event
 class Pipeline:
     def __init__(self,backend,config,output,state,state_file,section):
         self.backend=backend;self.config=config;self.output=Path(output);self.state=state
-        self.state_file=state_file;self.section=section;self.lock=RLock();self.abort=Event();self.errors=[];self.futures=[]
+        self.state_file=state_file;self.section=section;self.lock=RLock();self.abort=Event();self.errors=[];self.futures=[];self.by_job={}
         spec=config['runtime']['pipeline'];self.spec=spec
         self.graders=ThreadPoolExecutor(max_workers=spec['cpu_grading_workers'])
         self.lanes=[]
@@ -24,7 +24,7 @@ class Pipeline:
         write(self.output/'pipeline-layout.json',{'synthetic':backend.kind=='mock','lanes':[
             {'lane':i,'gpu_uuids':c['hardware']['gpu_uuids'],'world_size':c['training']['world_size'],
              'global_batch_size':c['training']['global_batch_size'],'base_port':b.port_base} for i,(b,c) in enumerate(self.lanes)],
-            'cpu_grading_workers':spec['cpu_grading_workers'],'assignment':'stable job index modulo2'})
+            'cpu_grading_workers':spec['cpu_grading_workers'],'assignment':'stable domain/learning-rate group modulo2'})
 
     def record(self,key):
         with self.lock:return copy.deepcopy(self.state.get(self.section,{}).get(key,{}))
@@ -55,7 +55,8 @@ class Pipeline:
             try:
                 value=finish();self.evaluation(key,label,value)
             except BaseException as exc:self.fail(exc);raise
-        self.futures.append(self.graders.submit(task))
+        future=self.graders.submit(task)
+        self.futures.append(future);self.by_job.setdefault(key,[]).append(future)
 
     def evaluate(self,lane,cfg,job,model,benchmark,folder,key,label,resume,tasks=None):
         cached=self.record(key).get('evaluations',{}).get(label)
@@ -73,11 +74,21 @@ class Pipeline:
             ticket=lane.prepare_evaluation(job,cfg,model,benchmark,folder,resume=resume)
             self.submit(lambda:lane.finish_evaluation(ticket),key,label)
 
+    def wait_job(self,key):
+        for future in self.by_job.get(key,[]):future.result()
+        if self.errors:raise self.errors[0]
+
     def run(self,jobs,callback):
         def worker(index):
             lane,cfg=self.lanes[index]
             try:
-                for position in range(index,len(jobs),2):
+                groups=[]
+                assignments=[]
+                for position,item in enumerate(jobs):
+                    group=(item['domain'],item.get('learning_rate')) if isinstance(item,dict) else ('nice',position)
+                    if group not in groups:groups.append(group)
+                    if groups.index(group)%2==index:assignments.append(position)
+                for position in assignments:
                     if self.abort.is_set():return
                     callback(position,jobs[position],lane,copy.deepcopy(cfg),self)
             except BaseException as exc:self.fail(exc)
@@ -102,7 +113,14 @@ def ordinary_jobs(value,backend,output,state,state_file,resume):
         if sha(job['data'])!=job['data_sha256']:raise ValueError('Selected data changed')
         key=job['job_id'];folder=Path(output)/key;folder.mkdir(exist_ok=True)
         if job.get('learning_rate') is not None:cfg['training']['learning_rate']=job['learning_rate']
+        cfg['training']['epochs']=job.get('epochs',cfg['training']['epochs'])
         prior=pipe.record(key)
+        expected=['initial/'+b for b in job['benchmarks']] if job['method']=='initial' else ['epoch-'+str(e).zfill(2)+'/'+b for e in range(1,cfg['training']['epochs']+1) for b in job['benchmarks']]
+        from .checkpoint_lifecycle import verify_retired,retire
+        if verify_retired(folder,prior,lane,expected):
+            marker=folder/'checkpoint-retirement.json'
+            pipe.put(key,'checkpoints_retired',retirement={'path':str(marker.resolve()),'sha256':sha(marker),'status':'retired'})
+            return
         if 'model' not in prior:
             pipe.put(key,'train')
             model=lane.initial(cfg) if job['method']=='initial' else lane.train(job,cfg,folder,resume=resume)
@@ -112,14 +130,23 @@ def ordinary_jobs(value,backend,output,state,state_file,resume):
         if job['method']=='initial':stages=[('initial',model)]
         else:
             saved=model['epoch_checkpoints']
-            if [r['epoch'] for r in saved]!=[1,2,3]:raise ValueError('All epoch receipts required')
+            if [r['epoch'] for r in saved]!=list(range(1,cfg['training']['epochs']+1)):raise ValueError('All epoch receipts required')
             stages=[('epoch-'+str(s['epoch']).zfill(2),s['model']) for s in saved if s['epoch'] in cfg['evaluation']['epochs']]
         for name,stage in stages:
             if hasattr(lane,'verify_model'):lane.verify_model(stage)
             stage_folder=folder/name;stage_folder.mkdir(exist_ok=True)
             for benchmark in job['benchmarks']:
                 pipe.evaluate(lane,cfg,job,stage,benchmark,stage_folder,key,name+'/'+benchmark,resume)
-    Pipeline(backend,value['config'],output,state,state_file,'completed').run(value['jobs'],run)
+        pipe.wait_job(key)
+        if job['method']!='initial' and cfg['runtime'].get('checkpoint_cleanup',{}).get('enabled'):
+            if hasattr(lane,'stop'):lane.stop()
+            result=retire(folder,pipe.record(key),lane,expected)
+            pipe.put(key,'checkpoints_retired',retirement=result)
+    from .initial_evaluation import verify_initial
+    verify_initial(value,backend,output,state)
+    jobs=[j for j in value['jobs'] if j['method']!='initial']
+    event(output,'ordinary_phase',phase='trained_branches')
+    Pipeline(backend,value['config'],output,state,state_file,'completed').run(jobs,run)
 
 
 def nice_jobs(plan,base,backend,root,state,state_file,resume):
@@ -132,7 +159,14 @@ def nice_jobs(plan,base,backend,root,state,state_file,resume):
         key=group+'-lr'+format(lr,'.8g');cfg['training']['learning_rate']=lr
         job={**selection,'job_id':'nice-'+key,'domain':'coding','method':group,'benchmarks':plan['nice']['evaluation']['benchmarks']}
         folder=Path(root)/'branches'/key;folder.mkdir(parents=True,exist_ok=True)
-        prior=pipe.record(key);pipe.put(key,'train',group=group,learning_rate=lr)
+        prior=pipe.record(key)
+        expected=['progress-'+str(i)+'/'+b for i in range(1,4) for b in ['taco_dev']+job['benchmarks']]
+        from .checkpoint_lifecycle import verify_retired,retire
+        if verify_retired(folder,prior,lane,expected):
+            marker=folder/'checkpoint-retirement.json'
+            pipe.put(key,'checkpoints_retired',retirement={'path':str(marker.resolve()),'sha256':sha(marker),'status':'retired'})
+            return
+        pipe.put(key,'train',group=group,learning_rate=lr)
         if 'model' not in prior:
             model=lane.train(job,cfg,folder,resume=resume);pipe.put(key,'model_published',model=model)
         else:model=prior['model']
@@ -145,4 +179,9 @@ def nice_jobs(plan,base,backend,root,state,state_file,resume):
             for benchmark in ['taco_dev']+job['benchmarks']:
                 pipe.evaluate(lane,cfg,job,model,benchmark,stage_folder,key,name+'/'+benchmark,resume,
                     tasks=plan['tasks'] if benchmark=='taco_dev' else None)
+        pipe.wait_job(key)
+        if cfg['runtime'].get('checkpoint_cleanup',{}).get('enabled'):
+            if hasattr(lane,'stop'):lane.stop()
+            result=retire(folder,pipe.record(key),lane,expected)
+            pipe.put(key,'checkpoints_retired',retirement=result)
     Pipeline(backend,base,root,state,state_file,'branches').run(jobs,run)
