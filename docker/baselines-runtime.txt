@@ -1,0 +1,3 @@
+# Baselines CPU/selection runtime.  numpy is the only hard third-party dependency
+# of the selectors that run without torch; model-based IFD uses the GPU image.
+numpy==1.26.4

@@ -1,0 +1,15 @@
+{
+  "schema_version": "1",
+  "frozen": true,
+  "revision": "2026-11-27",
+  "files": {
+    "lopt.json": {
+      "sha256": "956d6ad30c663ce7a26ca4c1f93ef8a07f7b7f5ac1d4de8bb7157486a898bb11",
+      "bytes": 1449
+    },
+    "lopt_tasks.json": {
+      "sha256": "e7c810becd176527e616f6af34c986dcdcec8c986a6ceac4f007a80bab001fcb",
+      "bytes": 5604
+    }
+  }
+}

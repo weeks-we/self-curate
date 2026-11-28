@@ -1,10 +1,4 @@
-> 当前EXP001及NICE采用全参SFT、LR5e-6/1e-5、按方法独立epoch与完成分支清理。实验配置与执行任务以[HANDOFF](HANDOFF.md)及[当前总表](EXP001_QWEN35_9B_RECIPE_AND_ENV_ZH.md)为准；下文旧实验数字仅为历史说明，通用模块契约保持不变。
-
-> 当前EXP001执行以[唯一交接](HANDOFF_EXP001_ZH.md)为准：Initial先于训练，coding NICE最后；历史数字不覆盖当前配置。
-
-> 2026-11-21：每个benchmark只测最终epoch3一次；仍保存3份训练checkpoint。EXP001共72组测评。最新执行见docs/HANDOFF.md与docs/BENCHMARK_OFFICIAL_CHECK_20261121_ZH.md。
-
-> 2026-11-20最新确认：Random50取消；Initial/Full/Random5/10/20/30，统一3 epoch，18分支/15训练/45 checkpoint/192测评。当前执行请读 docs/HANDOFF.md 与 docs/CHECKPOINT_ACCOUNTING_ZH.md；此前相反数字为历史说明。
+截至2026-11-24，EXP001已由用户在服务器运行。当前入口见[文档导航](README.md)，执行以[唯一交接](HANDOFF_EXP001_ZH.md)及正式配置为准。本文件描述通用框架。
 
 # 当前开发指导书
 
@@ -20,8 +14,11 @@
 
 ## 执行顺序
 
-先完成 EXP001 的准备、原生标签、免训/全量/随机基线，才进入 EXP002 的动态信号/动态程序实验。EXP003 和 EXP004 独立管理，不将宏观路线写成已实现算法。
+2026-11-25用户合并阶段：EXP001保持正在运行的现场快照；EXP002合并动态性消融、baseline比较；EXP003为原EXP004的完整框架主表。各子实验保留原模型/领域范围，具体交接见HANDOFF_EXP002_EXP003_ZH.md，不将宏观路线写成已实现算法。
 
 工作站下载/构建/冻结全部模型、原始数据、题单、grader、镜像与环境；集群只计算。不能静默联网补依赖，不能用 API 代理结果冒充目标模型分数。
 
 研究参数用户确认，硬件参数服务器实测；新配置默认 approved=false。本地 CPU 接口验收、真实 GPU 容量/恢复验收、正式研究结论三者分别报告。
+
+
+2026-11-25范围收缩：控制轨迹学习从EXP002移除并延期，暂不安排到EXP003。角色历史继续用于上下文与审计，不将角色决策日志编译为训练数据；现有通用curation接口保留，但本实验调度不得自动执行控制学习阶段。任务数据SFT及接受/拒绝仍保留。

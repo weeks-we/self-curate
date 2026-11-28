@@ -288,6 +288,9 @@ class ExecutionContext:
             )
         object.__setattr__(self, "_proofs", MappingProxyType(proofs))
         object.__setattr__(self, "snapshot_hash", digest(sorted(proofs.items())))
+        historical = getattr(self.view, "selection_snapshot_hash", None)
+        if historical is not None:
+            object.__setattr__(self, "snapshot_hash", digest({"records": self.snapshot_hash, "metrics": historical}))
         object.__setattr__(
             self,
             "policy_hash",

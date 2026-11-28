@@ -13,7 +13,8 @@ class MockBackend:
     def initial(self,config):
         return {'identity':'synthetic-initial','synthetic':True}
     def train(self,job,config,output,*,resume):
-        value={'identity':digest({'selection':job['data_sha256'],'seed':config['seed'],'learning_rate':config['training']['learning_rate']}),'synthetic':True}
+        initial=job.get('init_model') or self.initial(config)
+        value={'identity':digest({'selection':job['data_sha256'],'seed':config['seed'],'learning_rate':config['training']['learning_rate'],'init':initial.get('identity')}),'synthetic':True}
         value['epoch_checkpoints']=[{'epoch':i,'global_step':i,'progress':None,'model':{'identity':digest({'final':value['identity'],'epoch':i}),'synthetic':True}} for i in range(1,config['training']['epochs']+1)]
         if config['training'].get('save_at_fractions'):
             from .epoch_checkpoints import progress_steps
@@ -31,6 +32,79 @@ class MockBackend:
             raise ValueError('Saved evaluation cost changed')
         if sha(value['path'])!=value['sha256']:
             raise ValueError('Saved evaluation changed')
+
+
+def build_training_stages(saved,initial,method):
+    """Convert a training completion into evaluation stages without dropping IDs.
+
+    Dynamic UDS nodes carry ``node/token_progress/spent_response_tokens/
+    token_budget``; the evaluator must receive them unchanged.
+    """
+    stages=[]
+    for checkpoint in saved['epoch_checkpoints']:
+        path=Path(checkpoint['path'])
+        checkpoint_identity=digest({'base_identity':initial.get('root_identity') or initial.get('base_identity') or initial['identity'],
+            'parent_identity':initial['identity'],
+            'adapter_files':{str(p.relative_to(path)):sha(p) for p in sorted(path.rglob('*')) if p.is_file()}})
+        stage={key:checkpoint.get(key) for key in
+               ('epoch','global_step','progress','node','token_progress','spent_response_tokens','token_budget')}
+        stage['model']={**initial,'identity':checkpoint_identity,
+            'base_identity':initial.get('root_identity') or initial.get('base_identity') or initial['identity'],
+            'parent_identity':initial['identity'],
+            'adapter':str(path),
+            'training_cost':read(path/'training-cost.json'),
+            'node':checkpoint.get('node'),'token_progress':checkpoint.get('token_progress'),
+            'spent_response_tokens':checkpoint.get('spent_response_tokens'),
+            'token_budget':checkpoint.get('token_budget')}
+        stages.append(stage)
+    if method=='full':
+        for item in stages:
+            item['model'].update(base_path=item['model']['adapter'],adapter=None,full_checkpoint=True)
+    return stages
+
+
+def training_spec(job, config, initial, output):
+    """One shared, CPU-checkable identity for native training and its recovery."""
+    return {'execution':'server','approved':config['approved'],'training':config['training'],
+            'model_path':initial['base_path'],'loader':initial['loader'],'seed':config['seed'],
+            'data':job['data'],'data_sha256':job['data_sha256'],
+            'output':str((Path(output)/'training').resolve()),
+            'gpu_uuids':config['hardware']['gpu_uuids'],'base_identity':initial['identity']}
+
+
+def match_training_checkpoint(spec):
+    """Read-only preflight. Never load weights, discard partial saves, or restart silently."""
+    from .epoch_checkpoints import has_weights
+    root = Path(spec['output']).resolve()
+    expected = {k:v for k,v in spec.items() if k != 'output'}
+    if sha(spec['data']) != spec['data_sha256']:
+        raise ValueError('Resume training data checksum changed')
+    native_job = root/'job.json'
+    if not native_job.is_file() or read(native_job) != expected:
+        raise ValueError('Resume model/data/config identity differs from native job')
+    if (root/'complete.json').is_file():
+        if read(root/'complete.json').get('job_hash') != digest(expected):
+            raise ValueError('Completed training identity changed')
+        return {'status':'completed','checkpoint':None}
+    folders = list(root.glob('checkpoint-*'))
+    if not folders:
+        raise ValueError('No native checkpoint to resume; refusing silent restart')
+    candidates = []
+    for folder in folders:
+        if folder.is_symlink() or not folder.resolve().is_relative_to(root) or not folder.name[11:].isdigit():
+            raise ValueError('Unsafe or malformed resume checkpoint')
+        candidates.append((int(folder.name[11:]),folder))
+    step, folder = max(candidates)
+    state = read(folder/'trainer_state.json');cost = read(folder/'training-cost.json')
+    if state.get('global_step') != step or cost.get('global_step') != step:
+        raise ValueError('Resume checkpoint step/accounting mismatch')
+    world = int(spec['training']['world_size'])
+    if (not has_weights(folder) or not any(p.name.startswith('optimizer') for p in folder.iterdir())
+        or not (folder/'scheduler.pt').is_file()
+        or not all((folder/f'rng_state_{i}.pth').is_file() for i in range(world))):
+        raise ValueError('Resume requires weights, optimizer, scheduler, and every matching-rank RNG')
+    return {'status':'resumable','checkpoint':str(folder.resolve()),'global_step':step,
+            'files':{str(p.relative_to(folder)):sha(p) for p in sorted(folder.rglob('*')) if p.is_file()}}
 
 
 class ServerBackend:
@@ -59,14 +133,20 @@ class ServerBackend:
     def initial(self,config):
         value=self.bindings['models'][config['model']]
         return {'identity':value['model_hash'],'base_path':value['path'],'loader':value['loader'],'adapter':None}
+    def prepare_training_resume(self,job,config,output):
+        initial=job.get('init_model') or self.initial(config)
+        self.verify_model(initial)
+        return match_training_checkpoint(training_spec(job,config,initial,output))
+
     def train(self,job,config,output,*,resume):
         self.stop()
-        initial=self.initial(config)
+        initial=job.get('init_model') or self.initial(config)
+        if not initial.get('base_path'):
+            raise ValueError('Initial model has no base_path')
         output=Path(output)/'training'
-        spec={'execution':'server','approved':config['approved'],'training':config['training'],
-              'model_path':initial['base_path'],'loader':initial['loader'],'seed':config['seed'],
-              'data':job['data'],'data_sha256':job['data_sha256'],'output':str(output.resolve()),
-              'gpu_uuids':config['hardware']['gpu_uuids'],'base_identity':initial['identity']}
+        spec=training_spec(job,config,initial,output.parent)
+        if resume:
+            self.prepare_training_resume(job,config,output.parent)
         world=spec['training'].get('world_size',8)
         if len(spec['gpu_uuids'])!=world or len(set(spec['gpu_uuids']))!=world:
             raise ValueError('Training group needs matching distinct GPU UUIDs')
@@ -104,20 +184,13 @@ class ServerBackend:
         adapter=Path(saved['adapter'])
         identity=digest({'base_identity':initial['identity'],
             'adapter_files':{str(p.relative_to(adapter)):sha(p) for p in sorted(adapter.rglob('*')) if p.is_file()}})
-        stages=[]
-        for checkpoint in saved['epoch_checkpoints']:
-            path=Path(checkpoint['path'])
-            checkpoint_identity=digest({'base_identity':initial['identity'],
-                'adapter_files':{str(p.relative_to(path)):sha(p) for p in sorted(path.rglob('*')) if p.is_file()}})
-            stages.append({'epoch':checkpoint['epoch'],'global_step':checkpoint['global_step'],'progress':checkpoint.get('progress'),'model':{**initial,'identity':checkpoint_identity,
-                'base_identity':initial['identity'],'adapter':str(path),
-                'training_cost':read(path/'training-cost.json')}})
+        stages=build_training_stages(saved,initial,config['training']['method'])
         if config['training']['method']=='full':
-            for item in stages:
-                item['model'].update(base_path=item['model']['adapter'],adapter=None,full_checkpoint=True)
-            return {**stages[-1]['model'],'epoch_checkpoints':stages}
+            return {**stages[-1]['model'],'epoch_checkpoints':stages,
+                    'budget_status':(saved.get('uds') or {}).get('budget_status'),'uds':saved.get('uds')}
         return {**initial,'identity':identity,'base_identity':initial['identity'],'adapter':str(adapter),
-                'epoch_checkpoints':stages}
+                'epoch_checkpoints':stages,
+                'budget_status':(saved.get('uds') or {}).get('budget_status'),'uds':saved.get('uds')}
     def fork_lane(self,index):
         import copy
         lane=copy.copy(self)
@@ -283,13 +356,14 @@ class ServerBackend:
         if model.get('full_checkpoint'):
             root=Path(model['base_path'])
             if model['base_identity'] not in {v['model_hash'] for v in self.bindings['models'].values()}:raise ValueError('Full SFT base identity changed')
-            observed=digest({'base_identity':model['base_identity'],'adapter_files':{str(p.relative_to(root)):sha(p) for p in sorted(root.rglob('*')) if p.is_file()}})
+            observed=digest({'base_identity':model['base_identity'],'parent_identity':model.get('parent_identity'),'adapter_files':{str(p.relative_to(root)):sha(p) for p in sorted(root.rglob('*')) if p.is_file()}})
             if observed!=model['identity']:raise ValueError('Full checkpoint changed or missing')
         elif model['adapter']:
             root=Path(model['adapter'])
             if model['base_identity'] not in {v['model_hash'] for v in self.bindings['models'].values()}:
                 raise ValueError('Adapter base identity changed')
             observed=digest({'base_identity':model['base_identity'],
+                'parent_identity':model.get('parent_identity'),
                 'adapter_files':{str(p.relative_to(root)):sha(p) for p in sorted(root.rglob('*')) if p.is_file()}})
             if observed!=model['identity']:raise ValueError('Saved model adapter changed')
         else:

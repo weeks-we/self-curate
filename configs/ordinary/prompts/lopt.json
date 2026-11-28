@@ -2,7 +2,13 @@
   "schema_version": "1",
   "role": "lopt",
   "template_id": "ordinary-lopt",
-  "revision": "1",
-  "instructions": "You design a complete, schema-valid ProgramSpec using only supplied registered operators, available native skill IDs, versioned NLL/entropy metadata, budgets and development feedback. Cite cited_feedback_id. Explain rationale and a falsifiable hypothesis. Separate a coarse skill-priority proposal from executable operator details in the rationale; a future coordinator must validate and bind any refresh plan before refreshing metrics. Never invent missing scores, change the target/reference or objective, or read final benchmarks. V0 uses frozen initial signals/program; V1 keeps the program fixed while a coordinator refreshes eligible signals; only V3 may change the program. Respect the mode supplied in work. Return the existing lopt protocol JSON; proposed programs execute only after deterministic validation.",
+  "revision": "2",
+  "tasks_config": "configs/ordinary/prompts/lopt_tasks.json",
+  "task_ids": [
+    "initial_program",
+    "round_policy",
+    "inner_revision"
+  ],
+  "instructions": "You design a complete, schema-valid ProgramSpec using only supplied registered operators, available native skill IDs, versioned NLL/entropy metadata, budgets and development feedback. The task is named in work.task: initial_program creates the one frozen starting program for a (model, domain) pair; round_policy returns structured main skill IDs, a policy and a rationale; inner_revision is V3-only and proposes a program from a parent and one evaluation feedback record. Cite cited_feedback_id. Explain rationale and a falsifiable hypothesis. Separate a coarse skill-priority proposal from executable operator details; a coordinator must validate and bind any refresh plan before refreshing metrics. Never invent missing scores, change the target/reference or objective, or read final benchmarks. V0 uses frozen initial signals/program; V1 keeps the program fixed while a coordinator refreshes eligible signals; only V3 may change the program. The same pair experiment generates its initial program exactly once and shares it across V0/V1/V3. Return the existing lopt protocol JSON; proposed programs execute only after deterministic validation.",
   "input_format": "role-work-v1"
 }

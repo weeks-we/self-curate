@@ -170,6 +170,30 @@ def publish_batch(batch, folder):
     )
 
 
+def first_difference(left, right, path=""):
+    if type(left) is not type(right):
+        return f"{path}: type {type(left).__name__} != {type(right).__name__}"
+    if isinstance(left, dict):
+        if set(left) != set(right):
+            return f"{path}: keys {sorted(set(left) ^ set(right))}"
+        for key in left:
+            found = first_difference(left[key], right[key], f"{path}.{key}")
+            if found:
+                return found
+        return None
+    if isinstance(left, list):
+        if len(left) != len(right):
+            return f"{path}: len {len(left)} != {len(right)}"
+        for index, (a, b) in enumerate(zip(left, right)):
+            found = first_difference(a, b, f"{path}[{index}]")
+            if found:
+                return found
+        return None
+    if left != right:
+        return f"{path}: {left!r} != {right!r}"
+    return None
+
+
 @_structured_input
 def load_scoring_batch(folder, *, expected_model, expected_computation_hash):
     folder = Path(folder).resolve()

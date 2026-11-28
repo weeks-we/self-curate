@@ -1,0 +1,118 @@
+{
+  "schema_version": "1",
+  "protocol_id": "ordinary-lopt-tasks",
+  "revision": "2026-11-25",
+  "frozen": true,
+  "common_rules": [
+    "Only registered operators and catalog skill IDs may appear; never infer a skill from free text.",
+    "Never read final benchmarks or use them to choose a program, policy or checkpoint.",
+    "Every response cites cited_feedback_id from the supplied work item.",
+    "A proposed refresh plan is never executed directly; the system validates and binds it.",
+    "A program is executed only after deterministic ProgramSpec validation.",
+    "V0 and V1 never change the initial program; V1 also never calls round_policy and reuses the explicit skill set frozen from that program; only V3 may propose a revision.",
+    "The same pair experiment generates its initial program once and shares it across V0/V1/V3."
+  ],
+  "tasks": {
+    "initial_program": {
+      "purpose": "Create the one frozen starting program for a (model, domain) pair.",
+      "when": "Once, after the initial model is evaluated on the frozen development set and the overall/per-skill summary is built.",
+      "input_schema": {
+        "task": "initial_program",
+        "model_ref": {"model_hash": "string", "tokenizer_hash": "string"},
+        "development_result": {"result_id": "string", "overall": "object", "per_skill": "object"},
+        "skill_catalog": ["string"],
+        "operator_catalog": ["string"],
+        "metric_catalog": ["string"],
+        "budget": {"selected_records": "integer|null", "epochs": "integer|null"},
+        "prompt_version": "string"
+      },
+      "output_schema": {
+        "task": "initial_program",
+        "program": {
+          "schema_version": "1",
+          "program_id": "string",
+          "parent_id": null,
+          "seed": "integer",
+          "output": "node_id",
+          "nodes": [
+            {"id": "node_id", "op": "registered operator", "inputs": ["eligible_pool or node_id"], "params": "object"}
+          ]
+        },
+        "rationale": "string",
+        "hypothesis": "string",
+        "cited_feedback_id": "string"
+      },
+      "rejection_rules": [
+        "Unknown operator, node, input, skill or metric ID.",
+        "parent_id is not null.",
+        "ProgramSpec validation fails (cycle, unreachable node, Mix rules, parameter schema).",
+        "The response tries to set a refresh plan or a different starting point per version."
+      ]
+    },
+    "round_policy": {
+      "purpose": "Choose this round's main skill direction and policy from the current accepted model's development result.",
+      "when": "At the start of every V0 or V3 outer round after initialization; V0 records it for audit only. V1 never calls this task: its direction is the frozen explicit skill set of the shared initial program.",
+      "input_schema": {
+        "task": "round_policy",
+        "outer_round": "integer",
+        "mode": "V0|V1|V3",
+        "accepted_model_ref": {"model_hash": "string"},
+        "development_result": {"result_id": "string", "overall": "object", "per_skill": "object"},
+        "history": [{"round": "integer", "accepted": "boolean", "main_skills": ["string"], "result_id": "string"}],
+        "skill_catalog": ["string"],
+        "metric_catalog": ["string"],
+        "budget": {"per_round_selected_records": "integer|null", "epochs": "integer|null"},
+        "prompt_version": "string"
+      },
+      "output_schema": {
+        "task": "round_policy",
+        "main_skills": ["catalog skill ID"],
+        "policy": "string",
+        "rationale": "string",
+        "cited_feedback_id": "string"
+      },
+      "rejection_rules": [
+        "main_skills is empty or contains an ID outside the supplied catalog.",
+        "The response names operators or data IDs instead of catalog skill IDs.",
+        "The response claims to have refreshed metrics or executed a plan; only the coordinator may bind a plan."
+      ]
+    },
+    "inner_revision": {
+      "purpose": "V3 only: propose a new program from the parent program and one evaluation feedback record.",
+      "when": "Inside a V3 round, at most five attempts; each attempt is evaluated before the next revision.",
+      "input_schema": {
+        "task": "inner_revision",
+        "mode": "V3",
+        "parent_program": {"program_id": "string", "recipe_hash": "string", "program": "ProgramSpec"},
+        "evaluation_feedback": {"feedback_id": "string", "metrics": "object", "constraints": "object"},
+        "skill_catalog": ["string"],
+        "operator_catalog": ["string"],
+        "fixed_policy": "object",
+        "attempt_index": "integer",
+        "max_attempts": 5,
+        "prompt_version": "string"
+      },
+      "output_schema": {
+        "task": "inner_revision",
+        "parent_program_id": "string",
+        "parent_recipe_hash": "string",
+        "program": "ProgramSpec",
+        "change_summary": "string",
+        "hypothesis": "string",
+        "cited_feedback_id": "string"
+      },
+      "rejection_rules": [
+        "mode is not V3.",
+        "parent_program_id/parent_recipe_hash do not match the supplied parent.",
+        "program.parent_id does not match the supplied parent program_id.",
+        "ProgramSpec validation fails.",
+        "The response changes the fixed policy, target, reference or objective."
+      ]
+    }
+  },
+  "freeze_requirements": {
+    "prompt_hash": "sha256 of lopt.json and lopt_tasks.json at freeze time",
+    "bind_to_result": "model_ref + development_result_id + prompt_version + program_hash",
+    "per_pair_once": "V0/V1/V3 of the same pair share the exact initial program_id and recipe_hash"
+  }
+}

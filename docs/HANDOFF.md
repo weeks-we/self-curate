@@ -7,3 +7,27 @@
 参数及来源见[总表](EXP001_QWEN35_9B_RECIPE_AND_ENV_ZH.md)，NICE方法见[说明](EXP001_NICE_ZH.md)。LR5e-6/1e-5；Full1、Random5%3、Random10/20/30%2epoch，所有epoch均报告；NICE20题×20rollout。日志和结果均归属UTC时间-ID，断点恢复保留原run并新增session。测评生成使用GPU，规则／沙箱判分使用CPU。已取消独立的B交接。
 
 资产URL/revision和镜像清单见[准备清单](EXP001_ASSET_INVENTORY_ZH.md)，本地验收与服务器边界见[验收记录](CONFIGURATION_AUDIT_20261121_ZH.md)。实验末尾自动保存data-labels/、label-summary.json、LABEL_REPORT.md，缺标／开发覆盖不足明确报告。
+
+
+后续阶段（2026-11-25）：原实验二/三合并为EXP002，原实验四改为EXP003。需求、实现盘点与待办见[后续实验交接](HANDOFF_EXP002_EXP003_ZH.md)。此变更不替换EXP001正在运行的冻结方案。
+
+2026-11-25 EXP002 口径部分冻结：Ours 仅 9B coding、V0/V1/V3、3 外层 x 5 内层尝试、seed 42、LR 5e-6/1e-5 独立、跨轮禁重复训练已曝光数据、严格 dev 接受、无控制轨迹学习；baseline 搜索预算逐方法按原论文/锁定实现，Full/Random 仅复用 EXP001，最终只测预定节点。详见 [EXP002 说明](EXP002_ORDINARY_ZH.md)、[实施交接](HANDOFF_EXP002_EXP003_ZH.md) 与 [搜索预算证据](baselines/SEARCH_BUDGETS_ZH.md)。
+
+2026-11-25 EXP002 收紧：移除 Random-recipe；LESS/NICE/UDS 按原文对齐（NICE 全 warmup checkpoint、Rademacher dense；UDS 按 epoch 停止、token 预算可选）；Ours V0/V1 无内层搜索、V3 每轮≤5 次、每轮预算=总/3 以初始冻结池为分母。见 [EXP002 说明](EXP002_ORDINARY_ZH.md) 与 [原文对齐](baselines/ORIGINAL_ALIGNMENT_ZH.md)。
+
+2026-11-25 外部 controller：AutoSelection 使用 OpenAI-compatible LLM（默认 gpt-4o-mini，exact ID 待定），本地信号不付费标注全池；Claude Code 每个数据集只选一次、模型无关、选完直接训练，硬 USD/token 预算先行并逐次记账，禁止全池付费标注。见 [搜索预算](baselines/SEARCH_BUDGETS_ZH.md)。
+
+2026-11-25 Lopt 协议：initial_program 每配对一次、V0/V1/V3 共用；round_policy 输出主攻技能并由系统绑定 refresh；inner_revision 仅 V3；prompt schema/hash 见 [协议](EXP002_LOPT_PROMPTS_ZH.md)。协调器接线与接受阈值仍待完成/决定。
+\n2026-11-27 EXP002 对照：V1 不调用 round_policy（方向冻结自程序显式技能）；Length 独立控制组；LESS/NICE 默认 trak；NICE MC 分支明确；AutoSelection 正式入口拒绝 mock；选择产物身份/复用校验已加。见 [对齐表](EXP002_ALIGNMENT_TABLE_ZH.md)。
+
+2026-11-27 实现：V1 三轮固定程序流程（无接受/回退、模型接续、冻结技能刷新、预算拆分、resume）；NICE MC=20；AutoSelection controller/runner/run-autoselection；选集 artifact 发布/消费与训练前校验。见 [对齐表](EXP002_ALIGNMENT_TABLE_ZH.md)。
+
+2026-11-27：V1 工厂、AutoSelection 真实 controller/broker 适配器、selection artifact→make-plan→训练消费链已接；原算法差异见 [AutoSelection diffs](baselines/AUTOSELECTION_DIFFS_ZH.md)。真实外部执行未运行。
+
+2026-11-27：AutoSelection 锁定源码已 vendored 到 runs/，直接调用上游 MCTSSearchLoop（LHS/GP/UCB/重启）；接线表与差异表更新。真实 controller/SAE/GPU 未运行。
+
+2026-11-27：AutoSelection vendored 源加锁校验；上游算子/状态/官方三 agent 已接；MonaStateAdapter 与离线获取脚本完成。真实资产/API/GPU 未运行。
+
+2026-11-27：三官方 agent 假 HTTP、MONA synthetic 成功路径、全树源码锁、V1 状态表完成；真实 API/SAE/GPU 未运行。见 runs/exp002-final-checks.md。
+
+2026-11-27：冻结池→M1/MetricView、信号版本 fixture、refresh 不限制候选、cost 回执恢复、dev/final task 身份校验完成；11 项检查真实退出码 0。

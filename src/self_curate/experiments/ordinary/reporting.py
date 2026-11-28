@@ -14,17 +14,28 @@ def publish(output, plan, state):
     output=Path(output); long=[];training=[];wide=[]
     for job in plan['jobs']:
         record=state['completed'][job['job_id']]
-        models={'initial':record['model']} if job['method']=='initial' else {
-            'epoch-'+str(s['epoch']).zfill(2):s['model'] for s in record['model']['epoch_checkpoints']}
+        if job['method']=='initial':
+            models={'initial':record['model']}
+        else:
+            models={}
+            for checkpoint in record['model']['epoch_checkpoints']:
+                name=checkpoint.get('node') or 'epoch-'+str(checkpoint['epoch']).zfill(2)
+                models[name]=checkpoint['model']
+        stage_names=list(models)
         previous={}
-        for stage,model in models.items():
+        for stage_index,(stage,model) in enumerate(models.items()):
             measured=model.get('training_cost',{})
             initial=stage=='initial'
+            epoch_number=None
+            if stage.startswith('epoch-'):
+                try:epoch_number=int(stage.split('-',1)[1])
+                except ValueError:epoch_number=None
             base={'job':job['job_id'],'domain':job['domain'],'method':job['method'],
                 'learning_rate':job.get('learning_rate'),'configured_epochs':job.get('epochs',plan['config']['training']['epochs']),
-                'is_primary':initial or int(stage[-2:])==job.get('epochs',plan['config']['training']['epochs']),
+                'is_primary':initial or stage_index==len(stage_names)-1,
                 'checkpoint':stage,'model_identity':model['identity'],'synthetic':model.get('synthetic',False),
-                'unique_examples':job['count'],'planned_sample_exposures':0 if initial else job['count']*int(stage[-2:]),
+                'unique_examples':job['count'],
+                'planned_sample_exposures':0 if initial else (job['count']*epoch_number if epoch_number is not None else None),
                 'sample_exposures':0 if initial else measured.get('sample_exposures'),
                 'train_input_tokens':0 if initial else measured.get('input_tokens'),
                 'train_supervised_tokens':0 if initial else measured.get('supervised_tokens'),
@@ -37,7 +48,7 @@ def publish(output, plan, state):
                 epoch_cost[dest]=None if current is None or prior is None else current-prior
             if not initial:training.append(epoch_cost)
             previous=measured
-            if not initial and int(stage[-2:]) not in plan['config']['evaluation']['epochs']:
+            if not initial and epoch_number is not None and epoch_number not in plan['config']['evaluation']['epochs']:
                 continue
             wide_row={**base}
             for benchmark in job['benchmarks']:

@@ -111,23 +111,50 @@ class Pipeline:
 def ordinary_jobs(value,backend,output,state,state_file,resume):
     def run(index,job,lane,cfg,pipe):
         if sha(job['data'])!=job['data_sha256']:raise ValueError('Selected data changed')
+        if job.get('selection_artifact'):
+            from self_curate.baselines.selection_artifact import verify_training_job
+            verify_training_job(job)
         key=job['job_id'];folder=Path(output)/key;folder.mkdir(exist_ok=True)
         if job.get('learning_rate') is not None:cfg['training']['learning_rate']=job['learning_rate']
         cfg['training']['epochs']=job.get('epochs',cfg['training']['epochs'])
         prior=pipe.record(key)
-        expected=['initial/'+b for b in job['benchmarks']] if job['method']=='initial' else ['epoch-'+str(e).zfill(2)+'/'+b for e in range(1,cfg['training']['epochs']+1) for b in job['benchmarks']]
+        uds_mode=bool(cfg['training'].get('uds'))
+        if job['method']=='initial':
+            expected=['initial/'+b for b in job['benchmarks']]
+        elif uds_mode:
+            # Token-budgeted runs stop off-epoch; node labels are resolved after
+            # the actual progress checkpoints are known.
+            expected=None
+        else:
+            expected=['epoch-'+str(e).zfill(2)+'/'+b for e in range(1,cfg['training']['epochs']+1) for b in job['benchmarks']]
         from .checkpoint_lifecycle import verify_retired,retire
-        if verify_retired(folder,prior,lane,expected):
+        if uds_mode:
+            if prior.get('evaluations'):
+                prior_expected=list(prior['evaluations'])
+                if verify_retired(folder,prior,lane,prior_expected):
+                    marker=folder/'checkpoint-retirement.json'
+                    pipe.put(key,'checkpoints_retired',retirement={'path':str(marker.resolve()),'sha256':sha(marker),'status':'retired'})
+                    return
+        elif verify_retired(folder,prior,lane,expected):
             marker=folder/'checkpoint-retirement.json'
             pipe.put(key,'checkpoints_retired',retirement={'path':str(marker.resolve()),'sha256':sha(marker),'status':'retired'})
             return
         if 'model' not in prior:
             pipe.put(key,'train')
+            if job['method']!='initial' and job.get('selection_artifact'):
+                from self_curate.baselines.selection_artifact import verify_training_job
+                verify_training_job(job)
             model=lane.initial(cfg) if job['method']=='initial' else lane.train(job,cfg,folder,resume=resume)
             pipe.put(key,'model_published',model=model)
         else:model=prior['model']
         if hasattr(lane,'verify_model'):lane.verify_model(model)
-        if job['method']=='initial':stages=[('initial',model)]
+        if job['method']=='initial':
+            stages=[('initial',model)]
+        elif uds_mode:
+            saved=model['epoch_checkpoints']
+            if not saved:raise ValueError('UDS saved no progress checkpoint')
+            stages=[(node['node'],node['model']) for node in saved]
+            expected=[f"{node['node']}/{b}" for node in saved for b in job['benchmarks']]
         else:
             saved=model['epoch_checkpoints']
             if [r['epoch'] for r in saved]!=list(range(1,cfg['training']['epochs']+1)):raise ValueError('All epoch receipts required')
@@ -138,7 +165,13 @@ def ordinary_jobs(value,backend,output,state,state_file,resume):
             for benchmark in job['benchmarks']:
                 pipe.evaluate(lane,cfg,job,stage,benchmark,stage_folder,key,name+'/'+benchmark,resume)
         pipe.wait_job(key)
-        if job['method']!='initial' and cfg['runtime'].get('checkpoint_cleanup',{}).get('enabled'):
+        if job['method']!='initial' and model.get('budget_status')=='insufficient':
+            # The run ended at the epoch cap without reaching its token budget.
+            # Keep checkpoints and record why; do not authorize deletion.
+            pipe.put(key,'budget_incomplete',status='incomplete_budget',
+                     shortfall_tokens=(model.get('uds') or {}).get('shortfall_tokens'),
+                     spent_response_tokens=(model.get('uds') or {}).get('global_spent_response_tokens'))
+        elif job['method']!='initial' and cfg['runtime'].get('checkpoint_cleanup',{}).get('enabled'):
             if hasattr(lane,'stop'):lane.stop()
             result=retire(folder,pipe.record(key),lane,expected)
             pipe.put(key,'checkpoints_retired',retirement=result)

@@ -21,6 +21,21 @@ def encode_example(record, tokenizer, max_length):
     return {'input_ids':full,'attention_mask':[1]*len(full),'labels':labels}
 
 
+def validate_batch_geometry(cfg, world):
+    if cfg.get('uds'):
+        selected = int(cfg['uds'].get('selected_per_microbatch') or 0)
+        effective = selected * cfg['gradient_accumulation_steps'] * world
+        if selected < 1 or effective != cfg['global_batch_size']:
+            raise ValueError('UDS selected × accumulation × world != global batch')
+        if int(cfg['micro_batch_size']) < selected:
+            raise ValueError('UDS candidate batch must be >= selected rows')
+    else:
+        effective = cfg['micro_batch_size'] * cfg['gradient_accumulation_steps'] * world
+        if effective != cfg['global_batch_size']:
+            raise ValueError('micro × accumulation × world != global batch')
+    return effective
+
+
 def train(job, *, resume=False):
     import torch
     from datasets import load_dataset
@@ -46,9 +61,7 @@ def train(job, *, resume=False):
             raise ValueError('Optimized Qwen3.5 linear-attention kernels are unavailable')
     if sha(job['data']) != job['data_sha256']:
         raise ValueError('Selected training data changed')
-    effective = cfg['micro_batch_size']*cfg['gradient_accumulation_steps']*world
-    if effective != cfg['global_batch_size']:
-        raise ValueError('micro × accumulation × world != global batch')
+    validate_batch_geometry(cfg, world)
     output.mkdir(parents=True, exist_ok=True)
     rank = int(os.environ.get('RANK','0'))
     # Rank zero owns publication; HF/Accelerate owns distributed barriers/state.
@@ -77,8 +90,13 @@ def train(job, *, resume=False):
     cache=output/'tokenized';cache.mkdir(exist_ok=True)
     def encode(record):
         value=encode_example(record,tokenizer,cfg['max_length'])
-        return {**value,'length':len(value['input_ids']),
+        item={**value,'length':len(value['input_ids']),
                 'supervised_tokens':sum(x!=-100 for x in value['labels'])}
+        if cfg.get('uds'):
+            # The online selector must report exact IDs; pass the pool ID with the
+            # sample so the collator can carry it to training_step.
+            item['sample_id']=record['id']
+        return item
     with state.main_process_first():
         raw=load_dataset('json',data_files=job['data'],split='train',cache_dir=str(cache/'raw'))
         encoded=raw.map(encode,remove_columns=raw.column_names,
@@ -96,8 +114,11 @@ def train(job, *, resume=False):
             size=max(len(v['input_ids']) for v in batch)
             multiple=cfg.get('pad_to_multiple_of',8)
             size=((size+multiple-1)//multiple)*multiple
-            return {key:torch.tensor([v[key]+[(-100 if key=='labels' else tokenizer.pad_token_id if key=='input_ids' else 0)]*(size-len(v[key]))
+            value={key:torch.tensor([v[key]+[(-100 if key=='labels' else tokenizer.pad_token_id if key=='input_ids' else 0)]*(size-len(v[key]))
                                       for v in batch],dtype=torch.long) for key in ('input_ids','attention_mask','labels')}
+            if cfg.get('uds'):
+                value['sample_ids']=[v['sample_id'] for v in batch]
+            return value
     supervised=sum(encoded['supervised_tokens'])
     previous=read(Path(checkpoint)/'training-cost.json') if checkpoint else {}
     if checkpoint and not previous:
@@ -187,7 +208,44 @@ def train(job, *, resume=False):
          dataloader_prefetch_factor=cfg.get('dataloader_prefetch_factor',2) if cfg['dataloader_num_workers'] else None,
          remove_unused_columns=False)
     started=time.monotonic()
-    trainer=AccountedTrainer(model=model,args=args,train_dataset=encoded,data_collator=Collator(),callbacks=[Logging()])
+    trainer_class=AccountedTrainer
+    trainer_extra={}
+    uds_cfg=cfg.get('uds')
+    if uds_cfg:
+        # Optional online track: only active when the job's training block carries
+        # `uds`.  Candidate forward is no-grad; only selected rows update.
+        from self_curate.baselines.uds.trainer import make_uds_trainer
+        from self_curate.baselines.uds.trainer_adapter import UDSSelector
+
+        vocab=uds_cfg.get('vocab_size') or getattr(model.config,'vocab_size',None) or getattr(getattr(model.config,'text_config',None),'vocab_size',None)
+        if not vocab:raise ValueError('UDS needs the real text vocab size; model.config exposes none')
+        k_selected=int(uds_cfg.get('selected_per_microbatch') or 1)
+        world_size=int(cfg.get('world_size',1));accumulation=int(cfg['gradient_accumulation_steps'])
+        from self_curate.baselines.uds.trainer import planned_update_batch
+        expected_update=planned_update_batch(world_size,k_selected,accumulation)
+        if expected_update!=int(cfg['global_batch_size']):
+            raise ValueError('UDS update batch mismatch: world_size*selected_per_microbatch*accumulation != global_batch_size')
+        selector=UDSSelector(max_seq_len=cfg['max_length'],vocab_size=int(vocab),
+             queue_size=int(uds_cfg.get('queue_size',1024)),
+             projection_dim1=int(uds_cfg.get('projection_dim1',128)),
+             projection_dim2=int(uds_cfg.get('projection_dim2',8)),
+             alpha=float(uds_cfg['alpha']),
+             k_base=k_selected,
+             start_sampling_step=int(uds_cfg.get('start_sampling_step',0)),
+             seed=int(job['seed']))
+        def uds_account(small):
+            counts[0]+=small['input_ids'].shape[0]
+            counts[1]+=small['attention_mask'].sum().to(counts.device)
+            counts[2]+=(small['labels'][...,1:]!=-100).sum().to(counts.device)
+            counts[3]+=1
+        trainer_class=make_uds_trainer(AccountedTrainer)
+        trainer_extra={'uds_selector':selector,'uds_start_step':int(uds_cfg.get('start_sampling_step',0)),'uds_account':uds_account,'uds_token_budget':uds_cfg.get('response_token_budget'),'uds_save_fractions':(uds_cfg.get('save_at_token_fractions') or ()) if uds_cfg.get('response_token_budget') else ()}
+        if rank==0:write(output/'uds-config.json',{'identity':selector.identity(),'k_base':selector.k_base,
+            'candidate_batch':int(cfg['micro_batch_size']),'selected_per_microbatch':k_selected,
+            'gradient_accumulation_steps':accumulation,'world_size':world_size,
+            'planned_update_batch':expected_update,'configured_global_batch_size':int(cfg['global_batch_size']),
+            'tail_policy':'select min(k, batch) and record tail','candidate_batch_is_not_update_batch':True})
+    trainer=trainer_class(model=model,args=args,train_dataset=encoded,data_collator=Collator(),callbacks=[Logging()],**trainer_extra)
     if cfg.get('loss_reduction')=='sample_mean':trainer.model_accepts_loss_kwargs=False
     event(output/'ranks'/str(rank),'train_session_start',session_id=session_id,resume_checkpoint=checkpoint)
     try:
@@ -200,15 +258,25 @@ def train(job, *, resume=False):
     if rank == 0:
         from self_curate.experiments.ordinary.epoch_checkpoints import collect
         from self_curate.experiments.ordinary.epoch_checkpoints import collect_progress
-        if cfg.get('retain_last_epoch_only'):
+        if cfg.get('uds'):
+            # Token-budgeted runs stop off-epoch; evaluate progress nodes.
+            from self_curate.baselines.uds.checkpoints import collect_dynamic
+            checkpoints=collect_dynamic(output, world_size=int(cfg.get('world_size',1)))
+        elif cfg.get('retain_last_epoch_only'):
             from self_curate.experiments.ordinary.epoch_checkpoints import collect_last
             checkpoints=collect_last(output,int(cfg['epochs']))
         else:checkpoints=collect_progress(output,planned_steps) if planned_steps else collect(output,int(cfg['epochs']))
         for item in checkpoints:tokenizer.save_pretrained(item['path'])
-        write(output/'complete.json',{'epochs':cfg['epochs'],'epoch_checkpoints':checkpoints,'job_hash':digest(identity),'examples':len(encoded),
+        completion={'epochs':cfg['epochs'],'epoch_checkpoints':checkpoints,'job_hash':digest(identity),'examples':len(encoded),
               'supervised_tokens_per_epoch':supervised,'input_tokens_per_epoch':sum(encoded['length']),
               'elapsed_seconds':time.monotonic()-started,'metrics':result.metrics,'adapter':checkpoints[-1]['path'],
-              'resume_checkpoint':checkpoint,'global_batch_size':effective})
+              'resume_checkpoint':checkpoint,'global_batch_size':effective}
+        if cfg.get('uds') and (output/'uds-summary.json').exists():
+            summary=read(output/'uds-summary.json')
+            completion['uds']=summary
+            if summary.get('status')=='incomplete_budget':
+                completion['status']='incomplete_budget'
+        write(output/'complete.json',completion)
 
 
 def main():

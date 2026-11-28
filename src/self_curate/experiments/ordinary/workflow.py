@@ -142,6 +142,9 @@ def execute(plan_file,backend,*,resume=False):
                 if 'model' not in prior:
                     state['pending']={'job':key,'phase':'train'}
                     write(state_file,state)
+                    if job.get('selection_artifact'):
+                        from self_curate.baselines.selection_artifact import verify_training_job
+                        verify_training_job(job)
                     import copy
                     branch_config=copy.deepcopy(config)
                     if job.get('learning_rate') is not None:branch_config['training']['learning_rate']=job['learning_rate']
@@ -184,14 +187,24 @@ def execute(plan_file,backend,*,resume=False):
             'results':state['completed'],'evaluation_results':sum(len(r.get('evaluations',{})) for r in state['completed'].values()),
             'phase':'training_evaluation_complete','nice':nice_results,
             'execution_order':['initial','ordinary']+(['nice_coding'] if nice_results else [])+['label_publication']}
-        state['phase']='label_publication';write(state_file,state)
-        event(output,'experiment_phase',phase='label_publication')
+        incomplete=[key for key,row in state['completed'].items() if (row.get('model') or {}).get('budget_status')=='insufficient']
+        if incomplete:
+            completion['status']='incomplete_budget'
+            completion['phase']='training_evaluation_incomplete'
+            completion['incomplete_branches']=incomplete
+        state['phase']='incomplete' if incomplete else 'label_publication';write(state_file,state)
+        event(output,'experiment_phase',phase='incomplete' if incomplete else 'label_publication')
         from .label_publication import publish_labels
-        completion['label_finalization']=publish_labels(value,completion,output)
+        if incomplete:
+            completion['label_finalization']={'status':'skipped','reason':'incomplete_budget'}
+        elif value.get('label_publication', True):
+            completion['label_finalization']=publish_labels(value,completion,output)
+        else:
+            completion['label_finalization']={'status':'skipped','reason':'plan_disables_label_publication'}
         from .reporting import publish
         publish(output,value,state)
-        state['phase']='complete';write(state_file,state)
-        event(output,'experiment_phase',phase='complete')
+        state['phase']='incomplete' if incomplete else 'complete';write(state_file,state)
+        event(output,'experiment_phase',phase='incomplete' if incomplete else 'complete')
         write(output/'complete.json',completion)
     return output
 

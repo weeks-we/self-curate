@@ -381,15 +381,19 @@ class FocusedRefreshService:
                     updated[record.data_id] = record
                 original = self.scorer.output / ("score-" + batch.batch_id)
                 shutil.copytree(original, stage / "scoring")
-                require(
-                    load_scoring_batch(
-                        stage / "scoring",
-                        expected_model=self.scorer.model_ref,
-                        expected_computation_hash=self.scorer.computation_hash,
-                    )
-                    == batch,
-                    "Scoring copy changed",
+                loaded_batch = load_scoring_batch(
+                    stage / "scoring",
+                    expected_model=self.scorer.model_ref,
+                    expected_computation_hash=self.scorer.computation_hash,
                 )
+                if canonical_json(loaded_batch.to_dict()) != canonical_json(batch.to_dict()):
+                    from .io import first_difference
+                    difference = first_difference(loaded_batch.to_dict(), batch.to_dict())
+                    raise ContractError(
+                        ErrorCode.ARTIFACT_MISMATCH,
+                        f"Scoring copy changed: {difference}",
+                        difference=difference,
+                    )
             values = tuple(updated[r.data_id] for r in records)
             _write_records(stage / "records.jsonl", values)
             write_json(

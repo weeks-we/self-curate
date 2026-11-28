@@ -1,0 +1,311 @@
+{
+  "schema": "baseline-config-v1",
+  "experiment": {
+    "name": "rsi_ds_general_baselines",
+    "profile": "transferred_core",
+    "primary_model": "qwen35_9b",
+    "seeds": [
+      42
+    ],
+    "reused_results": [
+      {
+        "method": "full",
+        "source": "EXP001",
+        "models": [
+          "qwen35_9b"
+        ],
+        "domains": [
+          "coding",
+          "math",
+          "if"
+        ],
+        "seeds": [
+          0
+        ],
+        "ratios": [
+          1.0
+        ],
+        "receipt": null,
+        "status": "reuse_existing",
+        "note": "Already trained/evaluated in EXP001; do not rerun. Attach the receipt path before reporting."
+      },
+      {
+        "method": "random_static",
+        "source": "EXP001",
+        "models": [
+          "qwen35_9b"
+        ],
+        "domains": [
+          "coding",
+          "math",
+          "if"
+        ],
+        "seeds": [
+          0
+        ],
+        "ratios": [
+          0.05,
+          0.1,
+          0.2,
+          0.3
+        ],
+        "receipt": null,
+        "status": "reuse_existing",
+        "note": "EXP001 Random 5/10/20/30; the 10% branch is also the B-track token reference. Attach receipts."
+      }
+    ],
+    "status": "exp002_design_frozen_pending_user_parameters",
+    "training_seed_source": "same as Ours protocol (seed 42); split_seed is the pool split, not the training seed"
+  },
+  "models": {
+    "qwen35_9b": {
+      "model_id": null,
+      "revision": null,
+      "variant": null
+    },
+    "qwen35_4b": {
+      "model_id": null,
+      "revision": null,
+      "variant": null
+    },
+    "llama31_8b": {
+      "model_id": null,
+      "revision": null,
+      "variant": null
+    }
+  },
+  "data": {
+    "domains": [
+      "coding",
+      "math",
+      "if"
+    ],
+    "selection_ratio": 0.1,
+    "quota_unit": "canonical_training_record",
+    "split_seed": 20261121,
+    "dedup_policy_version": "v1",
+    "selection_dev_per_skill": 50,
+    "accept_dev_per_skill": 0,
+    "pool_manifest": null,
+    "final_benchmarks": [],
+    "selection_ratio_status": "pending_exp001_results; the numeric value is an unapproved placeholder, not a default"
+  },
+  "training": {
+    "init": "original_checkpoint",
+    "finetuning_type": "full",
+    "epochs_static": 3,
+    "response_only_loss": true,
+    "packing": false,
+    "max_seq_length": null,
+    "learning_rate": null,
+    "effective_update_batch": null,
+    "lora_rank": null,
+    "lora_alpha": null,
+    "lora_dropout": null,
+    "lora_target_modules": null,
+    "dtype": "bf16",
+    "epochs_static_status": "pending_exp001_results; the numeric value is an unapproved placeholder, not a default",
+    "training_seed": 42,
+    "learning_rates": [
+      5e-06,
+      1e-05
+    ],
+    "learning_rate_policy": "independent runs; no switch between rounds; match Ours protocol"
+  },
+  "budget": {
+    "static_unique_quota": "exact_k",
+    "online_budget": "trained_response_tokens",
+    "online_reference": "random_static_k_x_epochs_pending_exp001",
+    "search_full_evaluations": null,
+    "search_total_train_tokens": null,
+    "count_failed_runs": true,
+    "count_warmup_and_precompute": true,
+    "online_reference_receipt": null,
+    "search_budget_policy": "per_method_original_paper_or_locked_implementation; see docs/baselines/SEARCH_BUDGETS_ZH.md; no shared 3 or 15",
+    "uds_reference_window": "pending_user_decision_single_round_or_three_round_total"
+  },
+  "methods": {
+    "enabled": [
+      "base",
+      "length",
+      "superfiltering",
+      "less",
+      "nice",
+      "uds",
+      "autoselection_k",
+      "claude_code_fixed_pool",
+      "ours"
+    ],
+    "base": {},
+    "full": {},
+    "random_static": {},
+    "length": {},
+    "superfiltering": {
+      "scorer": {
+        "kind": "torch",
+        "model_path": null,
+        "revision": null,
+        "max_length": 1024,
+        "dtype": "bfloat16",
+        "device": "cuda",
+        "over_length_policy": "reject",
+        "model_id": "gpt2",
+        "revision_status": "pending_exact_pin_before_execution",
+        "local_files_only": true,
+        "context_limit": null,
+        "no_silent_truncation": true
+      },
+      "ifd_threshold": 1.0,
+      "prompt_template": "pool_user",
+      "direct_span_policy": "full_answer",
+      "max_token_count_delta": 1,
+      "reuse": "proxy_scored_once_per_domain_frozen_pool; selection reusable across target models when proxy/revision/input view/template/K match",
+      "paid_api": false
+    },
+    "less": {
+      "projection_dim": 8192,
+      "projection_seed": 0,
+      "warmup_fraction": 0.05,
+      "checkpoints": null,
+      "gradient_type": "adam",
+      "aggregation": "mean_then_max",
+      "train_gradient_type": "adam",
+      "dev_gradient_type": "sgd",
+      "gradient_type_source": "upstream README: train adam, validation sgd",
+      "projection": {
+        "kind": "trak",
+        "dimension": 8192,
+        "seed": 0,
+        "block_size": 128,
+        "fallback": "torch_rademacher only when explicitly named"
+      },
+      "warmup_epochs": 4,
+      "warmup_epochs_source": "upstream warmup: 5% data, 4 epoch checkpoints (105/211/317/420)",
+      "normalization": "row_l2 (upstream all_orig.pt; unnormalized is an explicit variant)",
+      "checkpoints_status": "pending_warmup_checkpoint_list"
+    },
+    "nice": {
+      "mc_samples": 20,
+      "policy_variant": "vanilla",
+      "do_normalize": false,
+      "worst_case_protect": true,
+      "reward": "verifier_binary",
+      "aggregation": "mean_then_max",
+      "mc_samples_status": "user_confirmed_exp002_protocol_20",
+      "checkpoints": null,
+      "checkpoints_status": "pending_warmup_checkpoint_list (upstream uses every warmup epoch checkpoint, e.g. 105/211/317/420)",
+      "projection": {
+        "kind": "trak",
+        "dimension": 8192,
+        "seed": 0,
+        "block_size": 128,
+        "fallback": "torch_rademacher only when explicitly named"
+      },
+      "normalization": "row_l2 (upstream matching_nice.py reads all_orig.pt)",
+      "mc_source_note": "20 is a user-confirmed experiment protocol, not the paper HumanEval setting",
+      "mc_by_domain": {
+        "coding": 20,
+        "math": 20,
+        "if": 20
+      },
+      "mc_decision": "EXP002 NICE baseline and Ours NICE inner loop use 20 rollouts per task; differs from codex 500 and is recorded as a protocol difference",
+      "policy_by_domain": {
+        "coding": "vanilla",
+        "math": "vanilla",
+        "if": "vanilla"
+      },
+      "policy_source": "collect_grad_reps.py default policy=vanilla; coding task uses policy_codex branch for generation/checker"
+    },
+    "uds": {
+      "queue_size": 1024,
+      "projection_dim1": 128,
+      "projection_dim2": 8,
+      "alpha": 0.0015,
+      "candidate_batch": null,
+      "selected_per_microbatch": 2,
+      "start_sampling_step": 0,
+      "max_seq_length": null,
+      "response_token_budget": null,
+      "save_at_token_fractions": null,
+      "alpha_class_default": 0.0025,
+      "alpha_source": "upstream scripts/run_mmlu.sh; class default is 2.5e-3",
+      "stop_protocol": "upstream_epochs (run_mmlu.sh num_epochs=1)",
+      "token_budget_gate": false,
+      "token_accounting": "recorded_not_gating",
+      "budget_note": "no alignment to Ours single/three-round token budget; optional token budget only if the user asks for one",
+      "projector": "trak_fastjl_or_dense_rademacher"
+    },
+    "autoselection_k": {
+      "preserve_original_search": true,
+      "max_evaluations": 15,
+      "use_ranker": true,
+      "sae_path": null,
+      "controller_model_id": null,
+      "final_quota_adapter": "deterministic_terminal_cap",
+      "budget_basis": "upstream runs/run_mcts_e2e.sh MAX_EVALUATIONS default 15; paper handoff 10.3/10.7",
+      "controller_protocol": "openai_compatible_chat_completions",
+      "controller_roles": [
+        "proposer",
+        "summarizer",
+        "ranker"
+      ],
+      "upstream_default_llm_model": "gpt-4o-mini",
+      "llm_model_env": "LLM_MODEL",
+      "thinking_model_env": "THINKING_MODEL (defaults to LLM_MODEL)",
+      "controller_model_id_status": "pending_exact_id; no alias; upstream pins no paper-wide model",
+      "controller_budget": {
+        "max_cost_usd": null,
+        "max_input_tokens": null,
+        "max_output_tokens": null,
+        "max_calls": null,
+        "ledger": "cumulative controller tokens and cost per search"
+      },
+      "pool_annotation": "local cached signals (SAE/IFD/varentropy); no paid whole-pool labeling"
+    },
+    "claude_code_fixed_pool": {
+      "cli_version": null,
+      "controller_model_id": null,
+      "max_turns": 30,
+      "max_cost_usd": null,
+      "max_reads": 256,
+      "max_evaluations": 0,
+      "feedback_mode": "none",
+      "permission_mode": "default",
+      "budget_basis": "external agent; no paper budget; max_turns/max_budget must be set by user",
+      "model_id": null,
+      "model_id_status": "pending_user_choice; exact ID, no alias",
+      "planned_model": "proposal: Claude Sonnet 4.5 (claude-sonnet-4-5-20250929)",
+      "billing_path": null,
+      "billing_path_options": [
+        "anthropic_api_per_token",
+        "claude_code_subscription_usage"
+      ],
+      "hard_budget_usd": null,
+      "max_input_tokens": null,
+      "max_output_tokens": null,
+      "max_searches_per_dataset": 1,
+      "selection_scope": "per_dataset_once",
+      "model_dependence": "none",
+      "pool_annotation": "none; bounded reads only, never label the whole pool",
+      "budget_status": "pending_user_amounts",
+      "budget_enforced_before_run": true,
+      "cost_ledger": "controller_call per search: input/output tokens, cost, cumulative, hard budget",
+      "note": "select once per dataset; selection is model-independent and reused by all student models; then train directly"
+    },
+    "ours": {}
+  },
+  "runtime": {
+    "launch": "manual",
+    "devices": 0,
+    "output_root": "runs/baselines",
+    "matcher": "cpu_numpy",
+    "stop_on_any_failure": true,
+    "offline": true,
+    "image_profile": "baselines-cpu+project-gpu"
+  },
+  "approvals": {
+    "approved": false,
+    "benchmarks_locked": false,
+    "auto_launch_full_matrix": false
+  }
+}

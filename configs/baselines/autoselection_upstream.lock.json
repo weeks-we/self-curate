@@ -1,0 +1,32 @@
+{
+  "schema": "autoselection-upstream-lock-v1",
+  "repository": "https://github.com/w253/AutoSelection",
+  "commit": "28be1ffb84fa7d1870de18c66d170ba279cdd80a",
+  "archive": {
+    "url": "https://codeload.github.com/w253/AutoSelection/zip/28be1ffb84fa7d1870de18c66d170ba279cdd80a",
+    "sha256": "f7c7824a1d17b64afb244a9dca1bfb4739c6468a098a471143b8f2d510b25d4e",
+    "root": "AutoSelection-28be1ffb84fa7d1870de18c66d170ba279cdd80a"
+  },
+  "license": {
+    "status": "no_license_file_at_commit",
+    "note": "README/LICENSE must be confirmed before redistribution"
+  },
+  "files": {
+    "README.md": "150bdd15a1cb07891fc215b434092a9def89cc3cf03af391b88ee0276acfe21f",
+    "src/recipe_sandbox/search/mcts_search.py": "d3de47c387c95c571235242691b0875ec5ebd1694744c28db970dbd2077e64c5",
+    "src/recipe_sandbox/pipeline/recipe_executor.py": "e1f4e2afe3ac0ef6b97428d7f124a52c484c11c0cdfbef40cd96e52934df9924",
+    "src/recipe_sandbox/feedback/state_vector.py": "ddbee8c2f3f8395c82cd75b15fae91d41980a1ea2d98d1181456afd494429d7b",
+    "src/recipe_sandbox/surrogate/lhs_sampler.py": "ebcfa5a12f696df77dd7347e9779da060df50083e14b8d9de5c5ad993dc35299",
+    "src/recipe_sandbox/agents/action_llm.py": "b499bf51c7ea6fadebf1acae00a50b3074bd9b41576e8fc8703072d6bed3bc2d",
+    "examples/recipes/operator_catalog.yaml": "c28960124c246309b0d91fd60ac923e7567d4fa5c081ace2fa5d652fd822cd94"
+  },
+  "tree": {
+    "sha256": "df40710fd857f1c36e26d784d09ea396a50a038b90969a2658d4fd2f38cc8afb",
+    "files": 97,
+    "exclude": [
+      "__pycache__",
+      "*.pyc",
+      "src.zip"
+    ]
+  }
+}

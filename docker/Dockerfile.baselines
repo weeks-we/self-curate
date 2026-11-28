@@ -1,0 +1,32 @@
+# CPU image for baselines: audit / plan / canonicalize / static selection /
+# costs / matrix.  Build on the networked workstation, then docker save.
+#
+# It deliberately has no CUDA and no transformers: a Superfiltering run that needs
+# a proxy LM must use the GPU image (which already carries torch+transformers).
+ARG CPU_BASE=python@sha256:05a994d2344eb364cc186910f4fc8786a38215f39f00d0acc25bff33a08f4177
+
+FROM ${CPU_BASE}
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    SELF_CURATE_OFFLINE=1 \
+    HF_HUB_OFFLINE=1 \
+    HF_DATASETS_OFFLINE=1 \
+    TRANSFORMERS_OFFLINE=1 \
+    TOKENIZERS_PARALLELISM=false \
+    SELF_CURATE_BASELINES_LOCK=/app/docs/baselines/upstream.lock.json
+
+WORKDIR /app
+COPY pyproject.toml README.md ./
+COPY src ./src
+COPY configs/baselines ./configs/baselines
+COPY configs/ordinary/environment-lock.json ./configs/ordinary/environment-lock.json
+COPY docs/baselines/upstream.lock.json ./docs/baselines/upstream.lock.json
+COPY docker/baselines-runtime.txt /tmp/baselines-runtime.txt
+
+RUN python -m pip install --no-cache-dir -r /tmp/baselines-runtime.txt \
+ && python -m pip install --no-cache-dir -e . \
+ && python -m pip check \
+ && python -m pip freeze > /opt/environment.freeze.txt
+
+ENTRYPOINT ["python", "-m", "self_curate.baselines"]

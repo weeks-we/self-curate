@@ -96,3 +96,315 @@ Expanded primary-source review updates EXP001/NICE subset learning rates to5e-6/
 ## 2026-11-21 Initial-first final experiment order
 
 User supersedes the previous Initial-last order: workstation preparation and local smoke, Initial all12 benchmarks on8GPU replicas with a durable hard gate, ordinary Full/Random training/every-epoch evaluation, coding NICE last. Remove B handoff and rename formal handoff toHANDOFF_EXP001_ZH.md. Keep native full-state resume and result/cleanup replay. Time-ID run/session logs and real-only8GPU NVML telemetry added; bundle now retains rank training logs while excluding weights/caches. CPU tests are not real GPU/container acceptance.
+
+## 2026-11-22 Baseline subsystem (CPU acceptance only)
+
+Added `src/self_curate/baselines/` (Ours unchanged), `configs/baselines/`
+(transferred_core B=3 and native_reference B=15), `scripts/baselines/`, and
+`docs/baselines/` (upstream audit, alignment, deviations, compatibility, data
+audit, call graph, reproduce, 405-row pending matrix, smoke record).
+
+35/35 temporary CPU checks passed: pool checksum/split, exact-K, deterministic
+tie-break, IFD formula/threshold, LESS Adam formula + matching, NICE weighting/
+rejection/fallback, UDS nuclear norm/FastJL/padding/queue/resume, budget
+stoppers, append-only ledger, publication marker, config gates, search budget,
+quota adapter, Claude broker, CLI end-to-end and replay hash equality. Scripts
+and outputs stay in ignored `runs/baselines-cpu-check-20261122/`.
+
+Status: implemented/reference-checked for the arithmetic; **not**
+`smoke_passed` on any real model. Blockers: target weights, GPU/FSDP2, verifier
+containers, SAE/MONA assets, controller endpoint, Claude CLI/credentials.
+`upstream.lock.json` records repo+commit+read files but `sha256_persisted=false`
+(the bulk hash fetch timed out locally); run the `lock` command on a host with
+reliable network before relying on byte identity.
+
+## 2026-11-23 Baseline gap closure (second pass)
+
+Second pass over the first delivery against the handoff, requested by the user.
+Filled what was interface-only or unaccounted:
+
+- upstream.lock.json v2: GitHub tree API git-blob-sha (sha1 object id) + size for
+  27 files at the pinned commits, LICENSE blob included; no vendoring; sha256
+  remains an explicit `--fetch-content` option.
+- LESS checkpoint weights verified from `less/scripts/data_selection/matching.sh`
+  and `run/unnormalized_grad/matching.sh`: **epoch-average learning rate**,
+  renormalized by matching.py. The official example uses unnormalized gradients,
+  so normalization is now an explicit switch with its own deviation id.
+- New modules: `canonical.py` (canonical JSONL/manifest, verifier coverage),
+  `evaluation.py` (existing-checker registry + pass/wrong/failed/unsupported/
+  timeout protocol), `training.py` (M0 lineage + job verification, no adapter or
+  resume), `costs.py` (cold/warm/final-test views), `autoselection/sae.py`
+  (identity validation), `claude_code/workspace.py` (workspace materialization,
+  final test never visible), `uds/planning.py` (effective update batch + logits
+  capacity preflight).
+- Ledger: exclusive single-writer lock, `cache_hit`; select runs inside the lock
+  and publishes a cost report.
+- CPU acceptance 36 -> 48 checks, all passing (temp scripts under ignored runs/).
+
+Still blocked, unchanged: target weights, GPU/FSDP2, verifier containers, SAE
+assets, controller endpoint, Claude CLI/credentials. No method is
+`experiment_completed`; no result table is filled.
+
+## 2026-11-23 Cluster/offline adaptation (user request)
+
+Delivery will run on a company cluster with poor network, so the baseline
+subsystem is now offline-first:
+
+- Two images, both based on digests already pinned in
+  configs/ordinary/environment-lock.json: `docker/Dockerfile.baselines` (CPU,
+  numpy only, for audit/plan/select/canonicalize/costs/matrix) and the existing
+  GPU target in `docker/Dockerfile` (SFT, IFD proxy, UDS). Grader images are the
+  project's existing ones; nothing new is invented for grading.
+- `baselines/offline.py`: SELF_CURATE_OFFLINE gates network operations (upstream
+  lock refresh, asset preparation, Claude CLI) and sets HF offline vars before
+  any model import.
+- `baselines/assets.py` + `assets --prepare`: resolves a commit sha (branch names
+  refused), snapshots into a directory, records per-file sha256 and a tree hash.
+- `baselines/deployment.py` + `deploy --init/--verify`: manifest of code/config/
+  assets/image-tar hashes; verification requires the offline env and fails on any
+  missing or changed file.
+- `cluster/`: build/save images, assemble bundle, load images, run select/train
+  with `--network none`, plus Slurm/Apptainer templates. No cluster specifics are
+  hard-coded.
+- Receipt determinism fixed: wall-clock fields stay in metrics.json and no longer
+  enter the receipt hash.
+- CPU checks 48 -> 53, all passing. Image build, multi-node FSDP2/NCCL and
+  Apptainer remain unverified here (no Docker on this machine).
+
+## 2026-11-23 Reuse EXP001 Full/Random; revised scope
+
+User already ran Full and Random-static, so they are no longer part of the
+baseline rerun. `experiment.reused_results` records them with source=EXP001;
+`matrix` emits `status=reused` rows instead of pending ones (357 rows: 351
+pending + 6 reused). A method cannot be both enabled and reused; the config
+validator rejects that. `budget.online_reference_receipt` is the B-track token
+reference and only blocks dynamic methods, not static selection. The adapters
+remain in the code so a deliberate rerun is still possible, but they are not in
+the default plan.
+
+## 2026-11-24 GPU-runnable baseline collectors
+
+Closed the "only math, no producer" gap:
+
+- `baselines/gpu.py`: local-only model/tokenizer loading, CUDA preflight, exact
+  training renderer reuse.
+- `less/warmup.py` + `less/collector.py` + `less/projection.py`: LoRA warmup with
+  named Adam moments, per-sample backward, Adam direction, GPU CountSketch,
+  normalized feature cache, dev reference gradients. CLI: `warmup-less`,
+  `collect-less`; also emits a `features-manifest.json` for `select --method less`.
+- `nice/collector.py` + `reward_gradient.kept_weights` + `scripts/baselines/
+  collect_nice_taco.py`: TACO MC20 rollouts with the pinned checker, reward-weighted
+  sum-NLL gradient at the same checkpoint, projected dev features, all-zero
+  reward refusal.
+- `uds/trainer.py` + an optional `cfg['uds']` branch in `training.ordinary`:
+  candidate no-grad forward, top-k, selected-only backward, accounting callback;
+  EXP001 behavior unchanged when the block is absent.
+- `autoselection/features.py`: IFD/varentropy pass-through + n-gram entropy + AST
+  branching proxy, so AutoSelection-K runs without an SAE.
+- `integration.py`: ID join of a selection back to raw records, subpool helper,
+  and `make-plan` that emits the ordinary `plan.json` consumed by the existing
+  `ServerBackend` train/evaluate pipeline (Initial gate included).
+- `gpu-preflight` and `docs/baselines/cluster_runbook.md` with exact cluster
+  commands.
+
+CPU acceptance 53 -> 62 checks, all passing. Still not run on GPU: real FSDP2
+UDS step, real 9B LESS/NICE numerics, TACO rollout wall time.
+
+
+## 2026-11-24 当前运行与baseline交付对齐
+
+用户确认EXP001正在服务器运行，保留现场冻结快照和原run；本地模板approved=false不代表服务器未启动。文档入口统一到docs/README.md，baseline当前阻断与交付见baselines/HANDOFF_LOCAL_SERVER_ZH.md。本次修正LESS导入、checkpoint结果键及baseline逐epoch测评声明；不将历史CPU记录作为当前验收。UDS恢复/padding/预算、LESS开发隔离、计划契约和集群启动仍待闭合，不得仅因缺GPU而认定代码已准备完成。
+
+## 本轮实际检查结果
+
+使用D:/Anaconda/python.exe（Python3.12.4、torch2.5.1+cpu）。baseline CLI help、status、doctor均已执行；doctor明确报告模板缺正式模型/预算等字段。五项针对性CPU检查通过：baseline全部Python语法、文档涉及子命令、LESS公共renderer导入、三epoch测评声明、UDS纯子集helper。检查日志在runs/doc-baseline-alignment-20261124/。
+
+保留的ordinary smoke已尝试执行，在角色检查处因缺smolagents依赖失败；不能报告完整smoke通过。未安装依赖或联网下载，未执行服务器preflight/GPU/FSDP2/vLLM/Docker。git diff --check通过；检查目录已确认被忽略。以上不证明完整baseline训练链已可运行，仍按本文件阻断项交接。## 2026-11-24 Blocker closure per HANDOFF_LOCAL_SERVER_ZH
+
+Closed locally: UDS checkpoint state/queue/budget and padding mask; isolated
+LESS selection_dev/warmup/candidate split and collector wiring; make-plan now
+reuses an approved ordinary trainer config and was executed end-to-end with the
+mock backend (Initial + branch + all-epoch evaluation + cleanup); cluster
+run_train now calls the ordinary backend instead of hand-rolled torchrun; reuse
+of Full/Random requires a verified receipt (`check-reuse`). NICE baseline keeps
+its own entry and manifest fields. GPU/FSDP2/vLLM/grader-container acceptance
+remains on-site; see docs/baselines/BLOCKER_CLOSURE_20261124.md. CPU checks
+66/66.
+
+## 2026-11-24 Review fixes (codex findings)
+
+- Split leakage: remaining pools now exclude the development question_hash and
+  source family, not just IDs; warmup/candidate also exclude each other's
+  questions/families (relaxation is explicit and recorded). A six-sibling pool
+  is reproduced in the CPU checks: siblings never leave the dev role.
+- Cluster entry: run_train/slurm/docs now call the actual `ordinary run`
+  subcommand; a static check rejects `ordinary execute`.
+- UDS multi-rank resume: per-rank `uds-state-rank<rank>.json` is written and read;
+  a shared file would change the sampling trace and is refused.
+- UDS sample IDs: encoding/collator now carry `sample_id`, the trainer pops it
+  before model forward and records the exact selected IDs.
+- Public changes: workflow.py gained a default-true `label_publication` switch
+  (baseline plans set false); training/ordinary.py gained the optional UDS branch
+  and sample_id column. EXP001 plans/configs are unchanged, but this is public
+  code and needs review before merge.
+CPU checks 69/69; GPU/FSDP2 remains on-site.
+
+## 2026-11-24 UDS chain review fixes
+
+- Mask: attention_mask is detached/moved to CPU before numpy conversion; this was
+  a real GPU-only failure and is now covered by a tensor-mask check.
+- training_step: num_items_in_batch (positional or keyword) is passed only as a
+  keyword to compute_loss; return_outputs stays False. A fake Trainer reproduces
+  the previous tuple failure and now passes.
+- Budget vs epoch publishing: UDS saves at token-progress fractions, forces a
+  final save on budget stop, and training.ordinary collects actual checkpoints as
+  progress-01.. (`collect_dynamic`). parallel_run has a UDS-only branch that
+  evaluates progress nodes instead of requiring epochs 1..N.
+- Public changes now also include parallel_run.py (UDS branch). All public edits
+  are listed in BLOCKER_CLOSURE_20261124.md for review.
+CPU checks 72/72; GPU/FSDP2 resume remains on-site.
+
+## 2026-11-25 UDS chain closure
+
+- ServerBackend now builds stages through build_training_stages, preserving node,
+  token_progress, spent_response_tokens and token_budget into evaluation; reporting
+  accepts progress-NN nodes and marks the last node primary.
+- Budget status is strict: uds-summary records reached/insufficient/not_configured,
+  shortfall, overrun, last_optimizer_step and tail batches. Incomplete runs publish
+  complete.json with status=incomplete_budget, evaluate progress nodes but never
+  retire checkpoints.
+- Stop is honored only at a gradient-accumulation boundary; the crossed-budget
+  overrun is recorded. Loss uses selected supervised tokens, not candidate counts.
+  planned_update_batch enforces world*selected*accum == global_batch_size; tail
+  batches are recorded.
+- Combination mock passed for reached and insufficient budgets; missing rank state,
+  missing cost, incomplete retirement, resume skip, tampered results and interrupted
+  cleanup are covered by checks. 81/81 CPU checks pass.
+- Retained ordinary smoke exits 1 because smolagents is absent
+  (runs/ordinary-regression-20261125.log); reported blocked, not passed.
+Public changes: workflow.py incomplete status/label switch, parallel_run.py UDS
+progress branch, backend.py stage builder, reporting.py progress nodes,
+training/ordinary.py UDS branch/sample_id/budget. Review before merge.
+
+## 2026-11-25 Accumulation boundary and all-rank state
+
+- Boundary: global_step counts optimizer updates, not microbatches. UDS now uses
+  Accelerate sync_gradients (fallback: microbatch counter) and stops only after a
+  complete update; accumulation=4 test stops at microbatch 4, not update 16.
+- collect_dynamic now requires every rank's uds-state-rank<rank>.json, matching
+  step, budget, spent tokens and selector identity; any missing/mismatch refuses
+  evaluation/publication/cleanup.
+- Plan-time UDS validation: response_token_budget must be set; selected*accum*world
+  must equal global_batch_size.
+- LESS: dev file checked for sibling question_hash/source family against the
+  candidate pool; checkpoint content hash is part of the feature cache key.
+- UDS tail batch count persisted in selector state.
+CPU checks 83/83. Ordinary smoke still blocked by missing smolagents
+(runs/ordinary-regression-20261125.log, exit 1). No GPU/Docker.
+
+
+## 2026-11-25 实验阶段合并
+
+用户决定原EXP002动态消融与原EXP003控制学习/baseline合并为EXP002；原EXP004改为EXP003完整主表。保留子实验原模型/领域范围，3外层×5内层仍为拟定值；不自动批准新训练协议。已更新路线JSON、阶段说明、总入口和HANDOFF_EXP002_EXP003_ZH.md，盘点已有prompt/runtime/search/refresh/outer接口及未接线的普通任务控制学习/实验调度。仅文档与路线元数据修改，EXP001运行配置未改，未运行GPU或新实验。
+
+
+## 2026-11-25 控制学习延期
+
+用户要求实验二暂不加入控制轨迹学习。EXP002只保留动态性消融与baseline比较；EXP003保持补齐完整框架主表，不自动接收控制学习。已同步路线与交接，保留角色记忆、审计日志和任务SFT；不改prompt/runtime或删除通用curation接口。
+
+
+## 2026-11-25 baseline控制组移除
+
+按用户要求移除Random-dynamic/Fixed-policy-refresh/Frozen-controller待跑项；Full/Random仅引用EXP001结果，不新增训练。V0/V1/V3保留为9B coding的Ours消融，UDS仍独立保留。配置enabled和方法块、路线补跑任务与静态矩阵已同步；历史适配器保留，不动EXP001实现。
+
+
+## 2026-11-25 EXP002 口径部分冻结
+
+用户确认：Ours 消融仅 Qwen3.5-9B x coding，V0/V1/V3，3 外层 x 每轮 5 次内层尝试；返回历史最好可行方案及其实际评价清单，训练不重抽；跨轮禁止重复训练已曝光数据；seed 42，LR 5e-6/1e-5 独立运行不切换；开发集从标签确认训练源持出并冻结；接受须严格优于当前已接受模型；不做控制轨迹学习。Baseline：三模型 x coding/math/IF，搜索预算逐方法按原论文/锁定实现，Full/Random 仅复用 EXP001 已验证回执，最终只测预定节点。
+
+仍未定（保持待定）：dev 指标/聚合/最小改善/退化限制；拒绝后下一轮安排；比例分母（初始池或剩余未曝光池）；候选 SFT 曝光计账；dev 是否拆 selection/accept；选数比例与 epoch（待 EXP001）；内层 NICE 或候选 SFT；AutoSelection 用 B=15 还是 B=3/5；Random-recipe 是否保留；Claude Code 预算；NICE MC；UDS token 预算参考单轮还是三轮。
+
+已更新：docs/EXP002_ORDINARY_ZH.md、docs/HANDOFF_EXP002_EXP003_ZH.md、configs/ordinary/roadmap.json、docs/baselines/{README,paper_repo_alignment,deviations,gap_audit,SEARCH_BUDGETS_ZH,UDS_METHOD_ZH}.md、configs/baselines/exp-baselines.json。仅文档与配置元数据；未启动训练，未修改 EXP001 快照。本轮实际检查：roadmap.json 可解析、baseline 配置可加载（pending 项正常列出），未运行 GPU/训练。
+
+
+## 2026-11-25 EXP002 口径收紧与原文对齐
+
+用户决定：移除 Random-recipe（正式清单、methods.enabled、待跑矩阵、预算表；独立实现删除，AutoSelection 公共代码保留，历史不改写）。LESS/NICE/UDS 回到原文口径：LESS 保留 warmup 5%×4 checkpoint、Adam 方向、Rademacher 8192、train adam/dev sgd、epoch 平均 LR 权重、组内 mean 组间 max；NICE 每个 warmup checkpoint 各自 rollout 与梯度、Rademacher 8192、行 L2、组均值再最大，不再继承 EXP001 单 checkpoint/CountSketch；UDS 保持在线核范数+队列+top-k，按 epoch 停止，取消强制 Ours token 预算门禁，token 只记账。Ours：V0/V1 不做内层搜索，V3 每轮最多 5 次；每轮预算=总预算÷3、以初始冻结池为分母、三轮取整后总和准确；跨轮只用未曝光数据；dev 按 NICE/候选 SFT 两种情形拆分，最终 benchmark 始终隔离。
+
+修改：baselines/registry.py、controls/{__init__,random_recipe}.py、cli.py、integration.py、less/{projection,collector}.py、scripts/baselines/collect_nice_taco.py、training/ordinary.py、configs/baselines/exp-baselines{,-native}.json、configs/ordinary/roadmap.json；docs/EXP002_ORDINARY_ZH.md、HANDOFF_EXP002_EXP003_ZH.md、baselines/{README,SEARCH_BUDGETS_ZH,paper_repo_alignment,deviations,gap_audit,cluster_runbook}.md、新增 baselines/ORIGINAL_ALIGNMENT_ZH.md。
+
+本轮检查：compileall 通过；两个 baseline 配置可加载且无 random_recipe；TorchRademacher 形状/确定性/线性通过（CPU）；CLI 新参数可解析；status 列表无 random_recipe。未运行 GPU、真实训练或 EXP002；历史 83 项检查不作为本轮证据。
+
+
+## 2026-11-25 Controller 身份、硬预算与 Claude 一次性选数
+
+AutoSelection 原文 controller 是 OpenAI-compatible chat endpoint（`LLM_MODEL`，`THINKING_MODEL` 默认同值；脚本默认 `gpt-4o-mini`），承担提议/总结/排序，仓库不固定具体模型；固定池信号由本地 SAE/IFD/缓存计算，不付费标注全池。Claude Code 定位为一次性数据选择器：每个数据集只选一次，选择与模型无关，三模型复用同一份 ID，选完直接训练，不做候选 SFT 反馈。运行前必须设置 hard USD/token/turn/read 预算；每次搜索写 controller_call（input/output/cache tokens、费用、累计、budget_status），超预算或未报告费用即失败；只允许有界读取，禁止付费标注/改写全池。
+
+代码：claude_code/launcher.py 强制 max_cost_usd、单数据集搜索次数、费用核验与 token/费用账本；prompt_template.py 明确一次性、模型无关、不标注全池；configs 增加 controller 身份、计费路径与硬上限字段。检查：compileall、配置加载、无预算拒绝启动、prompt 需硬预算、一次性文案通过。未运行真实 CLI/API，未产生费用。
+
+
+## 2026-11-25 Lopt 任务协议与初始程序口径
+
+用户决定：初始程序在初始模型开发集测评后，经固定模板、Lopt、确定性校验后冻结，同一 (model, domain) 配对只生成一次，V0/V1/V3 共用，记录 model/dev-result/prompt/program hash。后续轮次按“当前已接受模型测评→固定模板+历史→Lopt 主攻技能与方针→系统校验并绑定刷新→只刷新相关未曝光指标”执行；V0 程序/指标均固定，V1 程序固定、按主攻技能刷新，V3 可改程序且同 V1 刷新、每轮≤5 次。Lopt 拆为 initial_program / round_policy / inner_revision 三任务，输出 schema 校验，禁止自由文本猜技能、禁止执行未绑定刷新。接受需同时满足总体 dev 与主攻方向提升；阈值、多技能规则、拒绝后流程、内层 NICE/SFT 仍待定。报告 3 轮最终已接受模型，不按 benchmark 选 checkpoint。
+
+新增 configs/ordinary/prompts/lopt_tasks.json、lopt_tasks.lock.json、docs/EXP002_LOPT_PROMPTS_ZH.md、src/self_curate/agents/lopt_tasks.py；更新 lopt.json、roadmap、EXP002 文档与 handoff。已实现协议加载/ProgramSpec 校验/技能目录校验/V3 parent 校验；外层 coordinator、refresh 绑定、V0/V1 无搜索调度、接受判定尚未接线。CPU 检查：协议+lock hash 一致、策略未知/空技能拒绝、初始程序 parent/未知算子拒绝、V3 模式/attempt/parent hash 拒绝、roadmap 字段解析通过。未启动实验、未改 EXP001 快照。
+
+
+## 2026-11-27 V1 方向、Length、LESS/NICE/UDS/AutoSelection 对照
+
+V1 取消 round_policy：方向只从合法 ProgramSpec 的显式技能 ID 解析，冻结 SkillDirection(skills, program_hash, source, direction_hash)，各轮复用；无显式技能时确定性回退完整技能目录并记录。新增 search/skill_direction.py 与 CPU 检查；prompt loader 兼容 tasks_config/task_ids 并更新 lopt 协议。Length 保留为独立控制组，定义不变，新增长度分布与监督 token 统计。LESS/NICE 投影改为 trak 官方适配，trak 缺失即阻断，自写 dense 仅为显式变体；NICE MC 明确 coding=500、math/IF=20（adapted）。AutoSelection 正式入口拒绝 mock，CLI 仅 --mock 显式路径；新增不可变 selection identity 与复用校验。UDS 用真实 uds_training_step + 小 torch 模型验证候选前向/top-k/选中梯度/token 计数。
+
+检查：compileall agents/baselines/search；prompt lock、V1 技能、trak 阻断、AutoSelection gate、reuse identity、UDS step、配置字段均通过。未安装 trak/transformers，未跑 HF Trainer/FSDP2、真实 rollouts、真实 controller/API、GPU。共同训练/测评链截断问题未定位，未调整选数算法。
+
+## 2026-11-27 V1 完整流程、MC20 与 AutoSelection 接线
+
+V1 已实现完整 3 轮状态机（experiments/ordinary/v1_experiment.py）：冻结程序→选数→SFT→刷新冻结技能方向→下一轮；不做接受/回退，模型直接接续；跨轮排除已曝光；每轮预算=总/3，三轮取整总和准确；记录模型身份、指标版本、批次、曝光、成本；resume 不重训。V0/V3 接受机制未改。NICE 实验二与 Ours 内层统一 MC=20，配置与采集 CLI 均强制，非 20 需显式 override。AutoSelection 新增 controller 适配器、正式 runner 与 run-autoselection 入口，mock 仅显式测试。新增不可变选集发布/消费，CLI select 发布 artifact，workflow 训练前校验顺序与身份。
+
+检查：V1 fixture m0→m1→m2→m3、程序 hash 不变、预算拆分、刷新方向、无重复、resume 不重训；AutoSelection 录制 controller + synthetic evaluator 完成 3 次评价与发布、resume 不重复；CLI length/auto 产出 artifact，job 顺序/身份校验与错误拒绝；NICE 配置全 20。未运行真实 controller/API、HF Trainer/FSDP2、真实 rollouts、GPU。
+
+## 2026-11-27 V1 工厂、AutoSelection 适配器与选集链路
+
+V1 生产工厂 v1_factory.py 已接 execute_program（ProgramSelector）、ordinary backend（BackendTrainer）和 FocusedRefreshService（RefreshAdapter），状态机仍由 v1_experiment 执行，无接受/回退。AutoSelection 新增 openai-compatible controller、OrdinaryCandidateBroker（每次 M0 独立候选训练）、broker_entry（ServerBackend + 冻结 dev evaluator）与 run-autoselection CLI；缺凭据/资产只阻断执行。selection artifact 已接入 CLI select、make-plan（job 携带 identity）和 workflow 训练前校验。新增 AutoSelection 原算法逐项差异文档，明确未实现 LHS warmup、完整算子目录、MONA/18 维状态。
+
+检查：v1_factory trainer 用 MockBackend 验证；openai controller 缺凭据阻断；V1 三轮/resume；Auto 录制 controller + synthetic evaluator；CLI length/auto→artifact→make-plan→job 顺序/身份校验。真实 endpoint/API、SAE、候选 SFT/dev、GPU 未运行。
+
+## 2026-11-27 AutoSelection 上游源码接入
+
+已按锁定 commit 28be1ff 下载上游到 runs/vendor（ignored），读取 README；该 commit 无 LICENSE 文件，授权需现场确认。追踪主脚本确认实际搜索为 MCTSSearchLoop，而非简化 BudgetedRecipeSearch。新增 upstream_mcts.py：运行期加入 vendored src，直接调用 MCTSSearchLoop、generate_lhs_seeds、ANOVARegressor 与重启逻辑；固定池 executor、BrokerBackedEvaluator、可注入上游 LLM agents。run-autoselection 默认 engine=upstream，本地行为需显式 --allow-deterministic-agents，真实 LLM 需 --agents-module。新增接线表与更新差异表；仍缺 18 维状态、SAE/MONA、完整算子目录与真实 controller/broker。
+
+检查：本地 upstream MCTS 3 次评价、LHS warmup、GP/UCB、最终 recipe/选集发布；V1、artifact→make-plan→job、CLI 检查继续通过。未运行真实 API/GPU。
+
+## 2026-11-27 AutoSelection 上游状态/算子/agent 与离线锁
+
+已将上游源码 vendored 到 runs/vendor 并加锁文件 configs/baselines/autoselection_upstream.lock.json（commit、zip sha256、关键文件 sha256、无 LICENSE 声明）。运行前 upstream_lock.verify 校验目录名与文件 hash，缺源码/commit 不符直接拒绝。FixedPoolExecutor 改为直接使用上游 build_default_operator_registry 与 DataStateComputer，执行完整算子并输出上游状态向量；MonaStateAdapter 接 MonaScorer/SparseFeatureCache，缺资产阻断真实运行；agents_factory 用官方 ActionLLM/FeedbackLLM/SelectionLLM + LLMConfig，run-autoselection 默认使用，本地假 HTTP 验证 Action agent 提案。
+
+检查：上游 MCTSSearchLoop 3 次评价（LHS/GP/UCB/reseed）、算子与状态计算、官方 agents 假 HTTP、lock 校验与错误目录拒绝、V1 factory、artifact→make-plan→job 通过。未运行真实 API/SAE/GPU。
+
+## 2026-11-27 最终本地成功路径检查
+
+官方 Action/Feedback/Selection 三 agent 均在假 HTTP 下实际生成请求与解析；Action→Feedback→Selection 接入上游 MCTSSearchLoop 完成 4 次评价。失败路径：Feedback 传输失败返回空、Selection 非法 JSON 回退策略、Action 非法 JSON 显式失败；正式路径缺 openai 包 ImportError，openai_offline 仅显式环境启用。MONA/SAE 用 synthetic 小 fixture 经真实适配器/官方 MonaScorer/operator/DataStateComputer 跑通，边界为非真实模型结构。上游 lock 扩为全树 97 文件 + catalog；非关键/ catalog /缺文件篡改均拒绝。V1 状态机/训练/刷新/恢复已验；生产 context_for_round 与 refresh→下一轮 context 仍是代码缺口。
+
+检查脚本与记录：runs/exp002-final-checks.md、check_agents_full.py、check_agents_failure.py、check_mona_fixture.py、check_upstream_tamper.py。未运行真实 API/SAE/GPU。
+
+## 2026-11-27 V1 数据流、信号与成本回执
+
+新增 preparation/pool_m1.py：冻结池经现有 ordinary_m1.to_m1 转 TrajectoryRecord，再建 MetricView；fixture 20 行通过。新增 preparation/signal_fixture.py：make_signal/attach_signals 生成模型版本相关 NLL/entropy，重建 MetricView；round-1/round-2 指标值和 ModelRef hash 均变化。V1ContextBuilder 不再用 refresh eligible_ids 限制候选范围，refresh 只更新指标版本；候选由固定程序+未曝光决定。BackendTrainer 读 checkpoint training-cost.json，记录 path+sha，resume 校验后复用。FrozenDevEvaluator 按 benchmark 名称、task-file sha 与 final identity 拒绝 dev/final 混用。Superfiltering coverage 改为 GPT-2 tokenizer 计数，并注明 scorable≥K 仅为必要条件。
+
+检查：runs/run_final_checks.py 11 项 returncode 全 0；新增 pool_m1、signal_flow、dev_evaluator。未运行真实 tokenizer/forward/SAE/API/GPU。
+
+
+## 2026-11-27 ???????V1??????????smoke
+
+??????????????Full/Random????????EXP001?????????????????
+
+- V1???CPU??????V1Runner?ProgramSelector?V1ContextBuilder?BackendTrainer?RefreshAdapter?FocusedRefreshService?SignalService?????????tiny CPU??????9B/FSDP2???
+- ?????????Adam??????????Runner/context/adapter???optimizer??????????????????optimizer??????Adam????/????????training_order???
+- ??????????????hash?MetricSnapshot?????????????????tokenization????????????????????????????????????
+- ??????M1????JSONL???checksum????????snapshot????????view???snapshot??????????????????????raw NLL/entropy?????CDF??????
+- ???????????native job???/??/???step????optimizer?scheduler??rank RNG?????checkpoint????????????????????????????
+- ?????manifest??/???snapshot?????????/??/????rank RNG???????????????approved AutoSelection??????????????/endpoint???????
+- ???????synthetic??Length????29?CPU??????????exit7????exit1?????snapshot?????????????????
+- ordinary smoke????????mock??/??/???????????ModuleNotFoundError: smolagents??1?????????????????????GPU/???????API?
+- ?????LESS/NICE?????????baseline???????????????????????3?5????EXP001????/???????Git????
+
+???`runs/v1-closure-20261127-220310/regression-final/`?`targeted-final.log`?`failure-injection/exit.log`????????????????

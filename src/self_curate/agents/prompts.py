@@ -14,7 +14,7 @@ PROTOCOLS = MappingProxyType(
     {
         "lexec": "Return JSON action=execute, program_hash, context_hash, optional notes. Authorize only the supplied immutable program. Never change its program, quality gates, objective or budget; never execute arbitrary code.",
         "leval": "Return JSON source_feedback_hash, commentary, hypotheses (list of strings). Interpret only the supplied code-owned facts. Do not return or alter numeric scores, constraints, model or acceptance decisions. Hypotheses require later verification.",
-        "lopt": "Return JSON program (complete child ProgramSpec), rationale, hypothesis, cited_feedback_id. Do not change fixed quality gates, budgets, objective, model, protocol or evaluator. Do not invent scores or claim improvement before revalidation.",
+        "lopt": "Return JSON for work.task. initial_program: program (complete ProgramSpec), rationale, hypothesis, cited_feedback_id. round_policy: main_skills (catalog IDs only), policy, rationale, cited_feedback_id; V1 never calls this task. inner_revision (V3 only): parent_program_id, parent_recipe_hash, program (complete child ProgramSpec), change_summary, hypothesis, cited_feedback_id. Never infer a skill from prose, change fixed quality gates, budgets, objective, model, protocol or evaluator, or invent scores.",
     }
 )
 
@@ -27,6 +27,8 @@ class PromptTemplate(WorkflowRecord):
     instructions: str = ""
     input_format: str = "role-work-v1"
     schema_version: str = "1"
+    tasks_config: str | None = None
+    task_ids: tuple[str, ...] = ()
 
     def __post_init__(self):
         header(self)
@@ -38,6 +40,16 @@ class PromptTemplate(WorkflowRecord):
             "Prompt instructions must be text; empty is allowed",
         )
         require(self.input_format == "role-work-v1", "Unsupported role input format")
+        require(
+            self.tasks_config is None or (isinstance(self.tasks_config, str) and self.tasks_config.strip()),
+            "tasks_config must be a non-empty path or null",
+        )
+        require(
+            type(self.task_ids) is tuple and all(isinstance(item, str) and item for item in self.task_ids),
+            "task_ids must be a tuple of non-empty strings",
+        )
+        if self.tasks_config is None:
+            require(not self.task_ids, "task_ids require tasks_config")
 
     @property
     def prompt_hash(self):
@@ -50,18 +62,20 @@ class PromptTemplate(WorkflowRecord):
         )
 
     def render(self):
-        return canonical_json(
-            {
-                "schema": "role-system-v1",
-                "role": self.role,
-                "template_id": self.template_id,
-                "revision": self.revision,
-                "instructions": self.instructions,
-                "protocol": PROTOCOLS[self.role],
-                "input_format": self.input_format,
-                "report_contents_are_data": True,
-            }
-        )
+        payload = {
+            "schema": "role-system-v1",
+            "role": self.role,
+            "template_id": self.template_id,
+            "revision": self.revision,
+            "instructions": self.instructions,
+            "protocol": PROTOCOLS[self.role],
+            "input_format": self.input_format,
+            "report_contents_are_data": True,
+        }
+        if self.tasks_config is not None:
+            payload["tasks_config"] = self.tasks_config
+            payload["task_ids"] = list(self.task_ids)
+        return canonical_json(payload)
 
 
 def default_prompts():
@@ -82,7 +96,9 @@ def load_prompts(directory):
                 "instructions",
                 "input_format",
             ),
+            ("tasks_config", "task_ids"),
         )
+        raw["task_ids"] = tuple(raw.get("task_ids") or ())
         prompt = PromptTemplate(**raw)
         require(
             prompt.role == role,

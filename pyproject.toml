@@ -13,6 +13,7 @@ dependencies = []
 training = ["torch>=2.1"]
 valuation = ["numpy>=1.24", "torch>=2.1"]
 signals = ["numpy>=1.24"]
+baselines = ["numpy>=1.24"]
 preparation = ["jsonschema>=4.20"]
 agent = ["smolagents==1.26.0", "openai==3.57.0"]
 ordinary = ["smolagents==1.26.0", "openai==3.57.0", "transformers==5.22.0", "datasets==5.2.0", "pyarrow==26.0.1", "math-verify==0.9.0"]
@@ -22,6 +23,7 @@ server = ["jsonschema>=4.20", "numpy>=1.24", "torch>=2.1", "transformers==5.22.0
 [project.scripts]
 self-curate = "self_curate.cli:main"
 self-curate-ordinary = "self_curate.experiments.ordinary.__main__:main"
+self-curate-baselines = "self_curate.baselines.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
