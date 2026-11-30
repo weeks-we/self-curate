@@ -273,3 +273,7 @@ V1 生产工厂 v1_factory.py 已接 execute_program（ProgramSelector）、ordi
 - ?????LESS/NICE?????????baseline???????????????????????3?5????EXP001????/???????Git????
 
 ???`runs/v1-closure-20261127-220310/regression-final/`?`targeted-final.log`?`failure-injection/exit.log`????????????????
+
+
+## 2026-11-30 ? Ordinary SFT assistant EOS supervision
+User authorized correcting ordinary SFT to supervise the template-provided assistant EOS, and a Coding-only Qwen3.5-9B Random5 rerun at LR5e-6/1e-5, three epochs each, all epochs evaluated. Shared M1 payload masks remain payload-only; the training-specific policy is `assistant-payload-and-template-eos-v2`. Native job/cache identities bind the new policy and reject legacy resume. No EOS is appended; exact native EOS offsets are required. Existing EXP001 configs/plans/evidence remain unchanged; the new dedicated driver reads the old selection and uses independent output directories, no retirement. All six checkpoints retained. Handoff: docs/HANDOFF_CODING_EOT_RETRAIN_ZH.md. No new Initial/Math/IF/NICE or 32768 evaluation requested.

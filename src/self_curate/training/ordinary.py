@@ -1,4 +1,4 @@
-"""HF Trainer + Accelerate full-parameter FSDP2, response-only supervision, native checkpoint resume."""
+"""HF Trainer + Accelerate full-parameter FSDP2, assistant payload/EOS supervision, native checkpoint resume."""
 import os
 from pathlib import Path
 import time
@@ -11,13 +11,17 @@ def encode_example(record, tokenizer, max_length):
         raise ValueError('Expected a single user/assistant pair')
     from self_curate.preparation.ordinary_tokenization import renderer
     from self_curate.contracts.parsing import message
-    encoded=renderer(tokenizer).encode(tuple(message(m) for m in messages))
+    encoded, rendered, offsets, payloads = renderer(tokenizer).align(
+        tuple(message(m) for m in messages))
     full=list(encoded.input_ids)
     if max_length is None or len(full) > max_length:
         raise ValueError('over_length')
     labels=[token if mask else -100 for token,mask in zip(full,encoded.assistant_mask)]
     if not any(x!=-100 for x in labels):
         raise ValueError('empty_supervision')
+    from self_curate.training.supervision import assistant_eos_index
+    end_index = assistant_eos_index(tokenizer, full, rendered, offsets, payloads[-1][1])
+    labels[end_index] = full[end_index]
     return {'input_ids':full,'attention_mask':[1]*len(full),'labels':labels}
 
 
@@ -47,6 +51,8 @@ def train(job, *, resume=False):
     job = read(job) if not isinstance(job, dict) else job
     if job.get('execution') != 'server' or not job.get('approved'):
         raise ValueError('Formal training requires approved parameters and execution=server')
+    from self_curate.training.supervision import training_config
+    job = {**job, 'training': training_config(job['training'])}
     world=job['training'].get('world_size',8)
     if world not in (4,8) or not torch.cuda.is_available() or int(os.environ.get('WORLD_SIZE','1')) != world:
         raise ValueError('Use torchrun with the explicitly authorized four/eight-GPU group; no CPU fallback')
@@ -87,7 +93,16 @@ def train(job, *, resume=False):
     # Memory-mapped Arrow cache: do not materialize a million-tokenized-record
     # Python list on EACH of eight ranks. Rank zero prepares once, others reuse.
     state=PartialState()
-    cache=output/'tokenized';cache.mkdir(exist_ok=True)
+    from self_curate.preparation.ordinary_tokenization import renderer
+    cache_identity = {'supervision_policy': cfg['supervision_policy'],
+        'data_sha256': job['data_sha256'], 'max_length': cfg['max_length'],
+        'tokenizer': renderer(tokenizer).identity.to_dict()}
+    cache=output/'tokenized'/digest(cache_identity);cache.mkdir(parents=True,exist_ok=True)
+    with state.main_process_first():
+        receipt=cache/'identity.json'
+        if receipt.exists() and read(receipt)!=cache_identity:
+            raise ValueError('Tokenization cache identity changed')
+        write(receipt,cache_identity)
     def encode(record):
         value=encode_example(record,tokenizer,cfg['max_length'])
         item={**value,'length':len(value['input_ids']),
@@ -268,6 +283,7 @@ def train(job, *, resume=False):
         else:checkpoints=collect_progress(output,planned_steps) if planned_steps else collect(output,int(cfg['epochs']))
         for item in checkpoints:tokenizer.save_pretrained(item['path'])
         completion={'epochs':cfg['epochs'],'epoch_checkpoints':checkpoints,'job_hash':digest(identity),'examples':len(encoded),
+              'supervision_policy':cfg['supervision_policy'],'tokenization_cache_identity':cache_identity,
               'supervised_tokens_per_epoch':supervised,'input_tokens_per_epoch':sum(encoded['length']),
               'elapsed_seconds':time.monotonic()-started,'metrics':result.metrics,'adapter':checkpoints[-1]['path'],
               'resume_checkpoint':checkpoint,'global_batch_size':effective}

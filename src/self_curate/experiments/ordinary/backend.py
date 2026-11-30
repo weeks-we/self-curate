@@ -65,7 +65,8 @@ def build_training_stages(saved,initial,method):
 
 def training_spec(job, config, initial, output):
     """One shared, CPU-checkable identity for native training and its recovery."""
-    return {'execution':'server','approved':config['approved'],'training':config['training'],
+    from self_curate.training.supervision import training_config
+    return {'execution':'server','approved':config['approved'],'training':training_config(config['training']),
             'model_path':initial['base_path'],'loader':initial['loader'],'seed':config['seed'],
             'data':job['data'],'data_sha256':job['data_sha256'],
             'output':str((Path(output)/'training').resolve()),

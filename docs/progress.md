@@ -408,3 +408,9 @@ V1 生产工厂 v1_factory.py 已接 execute_program（ProgramSelector）、ordi
 - ?????LESS/NICE?????????baseline???????????????????????3?5????EXP001????/???????Git????
 
 ???`runs/v1-closure-20261127-220310/regression-final/`?`targeted-final.log`?`failure-injection/exit.log`????????????????
+
+
+## 2026-11-30 ? Coding EOS supervision correction
+Implemented ordinary training-only supervision of the existing assistant native EOS with exact template/offset validation, unchanged input_ids and shared M1 masks. Added supervision-policy-bound native jobs and content-addressed Arrow cache identity. Added dedicated dual-LR (one invocation per branch) Coding Random5 retraining driver and docs/HANDOFF_CODING_EOT_RETRAIN_ZH.md. Synthetic CPU checks verify sole assistant-EOS label addition, user framing exclusion, causal EOS gradient, overlength/unknown framing rejection, dual-LR frozen-subset preparation and legacy-resume rejection. Real Qwen tokenizer/GPU/vLLM/grader validation remains server work. No EXP001 config/snapshot or Git submission changes.
+
+Local final evidence: `runs/eot-supervision-20261130/results.json` records contract/orchestration and driver help exit0; explicit mock orchestration verifies two independent base branches, six stages, 24 evaluations and validated-result reuse on resume. compileall and git diff --check passed. No real tokenizer/model/GPU/container run performed.
