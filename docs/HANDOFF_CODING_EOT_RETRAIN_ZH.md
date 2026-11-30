@@ -1,6 +1,6 @@
 # Coding Random5：assistant 结束符监督重训交接
 
-版本：2026-11-30。执行地点：师兄 A 原 EXP001 工作站／服务器。此文件仅授权下述 Coding 重训，不恢复或扩展整轮 EXP001。旧运行及其配置、权重、日志、正式分数保持原样。
+版本：2026-11-30。执行地点：原 EXP001 工作站／服务器。此文件仅授权下述 Coding 重训，不恢复或扩展整轮 EXP001。旧运行及其配置、权重、日志、正式分数保持原样。
 
 ## 0. 给接手 Codex：新代码目录，复用上次 EXP001 的数据和环境
 
@@ -74,7 +74,7 @@ See section 0: use the NEW source directory via the copied bindings.project; pre
 
 ## 4. GPU、训练和推理配置
 
-师兄 A 原8×H200（141GB/卡）站点：两路各4卡，不混用师兄另一站点H20短测配置。
+执行站点硬件：8×H200（141GB/卡），两路各4卡。本次使用下列配置。
 
 - 每路训练：world4 × micro2 × accumulation4 = global32。全参FP32 master/Adam、BF16 forward、激活检查点、原FSDP2和优化内核。max_length8192，warmup_ratio0.03、weight_decay0、cosine及其余参数均继承旧冻结配置。
 - 每路最多4个TP1生成副本，复用本路4卡；该路训练与生成不重叠。另一LR路可同时训练／生成。并发沿用原本已验收配置，若OOM记录基础设施失败，不静默改预算／batch。
@@ -87,7 +87,7 @@ See section 0: use the NEW source directory via the copied bindings.project; pre
 
 仓库新增 `scripts/diagnostics/coding_eot_retrain.py`，复用ServerBackend训练、保存与官方测评。它只读取旧计划选定的Coding Random5，不调用整轮workflow/Pipeline，不包含清理路径。所有输出必须位于原bindings.run_root挂载下的全新独立目录，且与旧plan所在目录树无交叠。
 
-在项目根目录设置PYTHONPATH=src。以下为Linux服务器示例，OLD_PLAN、BINDINGS、NEW_RUN_ROOT及GPU UUID由师兄填入已有真实路径／空闲设备，不要原样使用占位值：
+在项目根目录设置PYTHONPATH=src。以下为Linux服务器示例，OLD_PLAN、BINDINGS、NEW_RUN_ROOT及GPU UUID由执行者填入已有真实路径／空闲设备，不要原样使用占位值：
 
 ```bash
 export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
