@@ -1,0 +1,67 @@
+{
+  "schema": "ordinary-rerun-environment-v1",
+  "experiment": "exp001_qwen3_4b",
+  "build_file": "docker/Dockerfile.qwen3-rerun",
+  "bases": {
+    "gpu": "executing_site_previous_EXP001_GPU_image_digest_required",
+    "grader": "executing_site_previous_EXP001_CPU_grader_image_digest_required",
+    "bigcodebench": "reuse_previous_accepted_digest_with_compatible_project_code_mount"
+  },
+  "new_image_digests": null,
+  "status": "recipe_only_build_and_accept_on_executing_site",
+  "required_inherited_transformers": "5.22.0",
+  "required_modules": [
+    "accelerate",
+    "datasets",
+    "math_verify",
+    "openai",
+    "pandas",
+    "pyarrow",
+    "pynvml",
+    "smolagents",
+    "tokenizers",
+    "torch",
+    "transformers",
+    "vllm"
+  ],
+  "ifscale_protocol": "ifscale_local_single_attempt_v1",
+  "external_api_required": false,
+  "acceptance": [
+    "pip check and freeze for GPU and CPU images",
+    "Qwen3-4B real tokenizer assistant EOS supervised and user/pad masked",
+    "single-GPU full-length backward plus optimizer step and save/resume",
+    "FP32 master and Adam states with BF16 forward verified",
+    "each retained benchmark grader smoke; HMMT reference parses",
+    "IFScale 250 immutable tasks and official keyword predicate, density summaries",
+    "NICE eight-GPU warmup/FSDP2 and gradient probe use new model",
+    "vLLM TP1 non-thinking finish-reason/stop/truncation evidence",
+    "all eight authorized GPU UUID ownership plus NVML sampling"
+  ],
+  "build_targets": {
+    "gpu": "gpu",
+    "grader": "grader"
+  },
+  "required_modules_by_target": {
+    "gpu": [
+      "torch",
+      "transformers",
+      "tokenizers",
+      "accelerate",
+      "vllm",
+      "pandas",
+      "pyarrow",
+      "datasets",
+      "smolagents",
+      "openai",
+      "pynvml"
+    ],
+    "grader": [
+      "pandas",
+      "pyarrow",
+      "datasets",
+      "math_verify",
+      "smolagents",
+      "openai"
+    ]
+  }
+}

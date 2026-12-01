@@ -27,7 +27,7 @@ def cache_evalplus(storage):
     return result
 
 
-def seal(storage,lock_file,bindings_file):
+def seal(storage,lock_file,bindings_file,*,output=None):
     """Run after all downloads/preparation. Hash even large model files once."""
     root=Path(storage).resolve()
     lock=read(lock_file);bindings=read(bindings_file)
@@ -42,12 +42,17 @@ def seal(storage,lock_file,bindings_file):
     if not files:raise ValueError('No assets to seal')
     value={'schema':'ordinary-asset-seal-v1','lock_hash':lock['lock_hash'],'files':files}
     value['seal_hash']=digest(value)
-    write(root/'asset-seal.json',value)
+    target=Path(output) if output else root/'asset-seal.json'
+    if not target.resolve().is_relative_to(root):raise ValueError('Seal must remain under asset storage')
+    if target.exists() and read(target)!=value:raise ValueError('Never overwrite an asset seal')
+    write(target,value)
     return value
 
 
-def verify_seal(storage):
-    root=Path(storage);value=read(root/'asset-seal.json')
+def verify_seal(storage,seal_file=None):
+    root=Path(storage);target=Path(seal_file) if seal_file else root/'asset-seal.json'
+    if not target.resolve().is_relative_to(root.resolve()):raise ValueError('Seal outside storage')
+    value=read(target)
     if value['seal_hash']!=digest({k:v for k,v in value.items() if k!='seal_hash'}):
         raise ValueError('Invalid asset seal')
     for path,expected in value['files'].items():
@@ -57,7 +62,7 @@ def verify_seal(storage):
     return value
 
 
-def bindings(lock_file,source_bindings,benchmarks_file,storage,project,run_root,grader_image,output):
+def bindings(lock_file,source_bindings,benchmarks_file,storage,project,run_root,grader_image,output,*,asset_seal=None):
     """Portable paths require the same mount point on workstation and compute node."""
     lock=read(lock_file);sources=read(source_bindings);benchmarks=read(benchmarks_file)
     if not (lock['lock_hash']==sources['lock_hash']==benchmarks['lock_hash']):
@@ -65,7 +70,8 @@ def bindings(lock_file,source_bindings,benchmarks_file,storage,project,run_root,
     if not grader_image.startswith('sha256:') and '@sha256:' not in grader_image:
         raise ValueError('Freeze the built grader image ID/digest, not a mutable tag')
     models={}
-    for key in ('qwen9b','qwen4b','llama8b'):
+    for key,spec in lock['sources'].items():
+        if spec.get('kind')!='model':continue
         spec=lock['sources'][key];path=Path(sources['paths'][key])
         indexes=list(path.glob('*.safetensors.index.json'))
         if not indexes:raise ValueError('Complete model snapshot required: '+key)
@@ -77,7 +83,7 @@ def bindings(lock_file,source_bindings,benchmarks_file,storage,project,run_root,
     grader_keys={'livecodebench':'lcb_grader','humaneval_plus':'evalplus_grader',
         'mbpp_plus':'evalplus_grader','bigcodebench':'bcb_grader',
         'ifeval':'ifeval_grader','ifbench':'ifbench_grader','multi_if':'multi_if_grader',
-        'olympiad':'olympiad_grader'}
+        'olympiad':'olympiad_grader','ifscale':'ifscale'}
     prepared=benchmarks['benchmarks']
     for key,entry in prepared.items():
         if key in grader_keys:entry['grader_root']=sources['paths'][grader_keys[key]]
@@ -85,7 +91,8 @@ def bindings(lock_file,source_bindings,benchmarks_file,storage,project,run_root,
         'models':models,'benchmarks':prepared,'storage':str(Path(storage).resolve()),
         'project':str(Path(project).resolve()),'run_root':str(Path(run_root).resolve()),
         'nice_grader_root':sources['paths'].get('taco_grader'),'grader_image':grader_image,'grader_images':{'bigcodebench':None},'server_smoke_passed':False,
-        'asset_seal_hash':read(Path(storage)/'asset-seal.json')['seal_hash']}
+        'asset_seal_file':str(Path(asset_seal).resolve()) if asset_seal else None,
+        'asset_seal_hash':verify_seal(storage,asset_seal)['seal_hash']}
     write(output,value)
     return value
 

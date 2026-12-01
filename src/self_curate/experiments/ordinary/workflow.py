@@ -9,8 +9,8 @@ from self_curate.training.recovery import lease
 def validate_config(cfg):
     from .configuration import ordinary
     ordinary(cfg)
-    if cfg.get('schema')!='ordinary-exp001-v1' or cfg['model']!='qwen9b':
-        raise ValueError('EXP001 uses Qwen3.5-9B only')
+    if cfg.get('schema')!='ordinary-exp001-v1' or cfg['model'] not in ('qwen9b','qwen3_4b'):
+        raise ValueError('Unsupported EXP001 model; use a separate explicit registered profile')
     if cfg['domains']!=['coding','math','if'] or sorted(cfg['random_fractions'])!=[0.05,0.1,0.2,0.3]:
         raise ValueError('EXP001 requires three independent domains and random 5/10/20/30%')
     if cfg['training'].get('epochs_by_method')!={'full':1,'random05':3,'random10':2,'random20':2,'random30':2} or cfg['evaluation'].get('checkpoint')!='each_epoch_after_training':

@@ -8,6 +8,10 @@ import urllib.request
 from .common import digest, read, write, sha, event, run_id
 
 
+def served_name(config):
+    return config['evaluation'].get('served_model_name') or 'target-'+config['model'].replace('_','-')
+
+
 class MockBackend:
     kind='mock'
     def initial(self,config):
@@ -102,7 +106,7 @@ def match_training_checkpoint(spec):
     world = int(spec['training']['world_size'])
     if (not has_weights(folder) or not any(p.name.startswith('optimizer') for p in folder.iterdir())
         or not (folder/'scheduler.pt').is_file()
-        or not all((folder/f'rng_state_{i}.pth').is_file() for i in range(world))):
+        or not all((folder/('rng_state.pth' if world==1 else f'rng_state_{i}.pth')).is_file() for i in range(world))):
         raise ValueError('Resume requires weights, optimizer, scheduler, and every matching-rank RNG')
     return {'status':'resumable','checkpoint':str(folder.resolve()),'global_step':step,
             'files':{str(p.relative_to(folder)):sha(p) for p in sorted(folder.rglob('*')) if p.is_file()}}
@@ -118,7 +122,7 @@ class ServerBackend:
         if 'bigcodebench' in self.bindings.get('benchmarks',{}) and (not bcb_image or not (bcb_image.startswith('sha256:') or '@sha256:' in bcb_image)):
             raise ValueError('BigCodeBench requires its independently built, digest-pinned grader image')
         from .workstation import verify_seal
-        seal=verify_seal(self.bindings['storage'])
+        seal=verify_seal(self.bindings['storage'],self.bindings.get('asset_seal_file'))
         if seal['seal_hash']!=self.bindings['asset_seal_hash']:
             raise ValueError('Different shared asset seal')
         if not self.bindings.get('server_smoke_passed'):
@@ -247,15 +251,15 @@ class ServerBackend:
         cfg=config['evaluation']; gpu_ids=config['hardware']['gpu_uuids']
         from .gpu_ownership import assert_idle
         assert_idle(gpu_ids)
-        if cfg['replicas'] not in (4,8) or len(gpu_ids)!=cfg['replicas'] or cfg['tensor_parallel_size']!=1:
-            raise ValueError('Ordinary 9B serving uses eight single-GPU replicas')
-        parser='qwen3_coder' if config['model'].startswith('qwen') else 'llama3_json'
+        if cfg['replicas'] not in (1,2,4,8) or len(gpu_ids)!=cfg['replicas'] or cfg['tensor_parallel_size']!=1:
+            raise ValueError('Ordinary serving requires a supported number of single-GPU replicas')
+        parser=cfg.get('tool_parser') or ('qwen3_coder' if config['model'].startswith('qwen') else 'llama3_json')
         logs=Path(output)/'logs'/run_id();logs.mkdir(parents=True,exist_ok=True)
         write(logs/'serving.json',{'model_identity':model['identity'],'gpu_uuids':gpu_ids,'replicas':cfg['replicas'],'synthetic':False})
         for index,gpu in enumerate(gpu_ids):
             log=(logs/f'vllm-{index}.log').open('a',encoding='utf-8');self.logs.append(log)
             command=[sys.executable,'-m','vllm.entrypoints.openai.api_server','--model',model['base_path'],
-                     '--dtype','bfloat16','--served-model-name','target-qwen9b','--port',str(getattr(self,'port_base',8000)+index),'--host','127.0.0.1',
+                     '--dtype','bfloat16','--served-model-name',served_name(config),'--port',str(getattr(self,'port_base',8000)+index),'--host','127.0.0.1',
                      '--tensor-parallel-size','1','--max-model-len',str(cfg['max_model_len']),
                      '--max-num-seqs',str(cfg['max_num_seqs_per_replica']),
                      '--gpu-memory-utilization',str(cfg['gpu_memory_utilization']),
@@ -305,7 +309,7 @@ class ServerBackend:
             raise ValueError('Complete EvalPlus enhanced tests changed')
         self.serve(model,config,output)
         generation=generate(tasks,output/'generation',endpoints=self.endpoints(config),
-                 model_id='selected' if model['adapter'] else 'target-qwen9b',model_hash=model['identity'],protocol=config['evaluation'],tokenizer=self.generation_tokenizer(model))
+                 model_id='selected' if model['adapter'] else served_name(config),model_hash=model['identity'],protocol=config['evaluation'],tokenizer=self.generation_tokenizer(model))
         # Grade in a distinct CPU-only container with no network, credentials, home, or GPU mounts.
         project=Path(self.bindings['project']).resolve(); assets=Path(self.bindings['storage']).resolve()
         results=Path(self.bindings['run_root']).resolve()

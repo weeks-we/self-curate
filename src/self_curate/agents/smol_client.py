@@ -54,7 +54,7 @@ class SmolSharedRoleClient:
                 return super().generate(*args,**kwargs)
         kwargs={'temperature':0,'max_tokens':self.max_tokens}
         if not self.proxy_test:
-            kwargs['extra_body']={'chat_template_kwargs':{'enable_thinking':False}} if self.model_family=='qwen3_5' else {}
+            kwargs['extra_body']={'chat_template_kwargs':{'enable_thinking':False}} if self.model_family in ('qwen3_5','qwen3') else {}
         else:
             kwargs['extra_body']={'thinking':{'type':'disabled'}}
         model=BoundedModel(model_id=self.model_id,api_base=self.endpoint,

@@ -277,3 +277,18 @@ V1 生产工厂 v1_factory.py 已接 execute_program（ProgramSelector）、ordi
 
 ## 2026-11-30 ? Ordinary SFT assistant EOS supervision
 User authorized correcting ordinary SFT to supervise the template-provided assistant EOS, and a Coding-only Qwen3.5-9B Random5 rerun at LR5e-6/1e-5, three epochs each, all epochs evaluated. Shared M1 payload masks remain payload-only; the training-specific policy is `assistant-payload-and-template-eos-v2`. Native job/cache identities bind the new policy and reject legacy resume. No EOS is appended; exact native EOS offsets are required. Existing EXP001 configs/plans/evidence remain unchanged; the new dedicated driver reads the old selection and uses independent output directories, no retirement. All six checkpoints retained. Handoff: docs/HANDOFF_CODING_EOT_RETRAIN_ZH.md. No new Initial/Math/IF/NICE or 32768 evaluation requested.
+
+
+## 2026-12-01 EXP001 Qwen3-4B rerun
+
+User confirmed original Qwen3-4B non-thinking full SFT, LR5e-6/1e-5, AdamW weight_decay0.01, global32, complete input8192, seed42 and original per-method epochs including Random5. New explicit configs/sources/handoff preserve legacy profiles. Remove HumanEval+/MATH500/IFEval; add HMMT Feb2026 (MathArena33) and IFScale local single-attempt adaptation, no LCB Pro. All11 Initial before SFT; every epoch evaluated; final native checkpoint retained after verified intermediate cleanup. Ordinary independent single-GPU lanes (micro4 accum8; measured alternative2x16), original simplified NICE warmup/subset geometry preserved. New versioned seals/source-bindings avoid replacing old metadata. IFScale upstream coherence judge/retry is NOT reproduced; official prompt/rules plus deterministic keyword score only, no paid API. Environment is a derived-image recipe, real build/tokenizer/GPU acceptance remains server work. See docs/HANDOFF_EXP001_QWEN3_4B_ZH.md. No experiment/Git mutation executed.
+
+
+## 2026-12-01 Qwen3-4B audit corrections
+
+User authorized direct fixes after the read-only audit. New rerun defaults now explicitly allocate six domain/LR groups over [1,1,2,2,1,1] GPUs; this is not a measured throughput claim. Global32/epochs/LRs/seed/input cap and benchmark protocol are unchanged. New source registry freezes all eleven benchmark denominators and rejects missing expected counts; Multi-IF validates all three user turns and corresponding constraint structures, saving exclusions. Retain HF CallbackHandler optimizer injection and fail on missing/empty actual groups. NICE adds model/data/config-bound named FP32 Adam state metadata, strict deterministic projection mode (CUDA repeat still pending), phase attempt allocated-GPU-time receipts and final-cumulative-only training cost aggregation. Failed/unknown worker attempts remain evidence; unknown running attempts block rather than fabricate cost. Derived GPU/grader image targets validate their own required modules. Legacy configs/runs untouched. See HANDOFF_EXP001_QWEN3_4B_ZH.md and EXP001_QWEN3_4B_AUDIT_FIXES_ZH.md for interfaces and final CPU evidence.
+
+
+## 2026-12-01 Qwen3-4B交付收尾
+
+正式EXP001 NICE强制20题×20rollout；warmup数据/config预期hash传到worker使用点并核验。完成态必须匹配完整选集、四分支、12节点和48评测keys及completion计数。成本CSV增加increment/cumulative GPU小时；权威汇总仍只取每分支最终累计。吞吐预检覆盖单/双卡global32。handoff增加明确启动核对及旧NICE不可用新格式直接恢复的边界。未启动真实训练、GPU、容器或API；未提交Git。实际本轮检查记录另附，不继承历史通过结论。

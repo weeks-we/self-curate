@@ -1,0 +1,427 @@
+{
+  "schema": "ordinary-exp001-v1",
+  "experiment": "exp001_qwen3_4b",
+  "status": "user_recipe_confirmed_server_acceptance_pending",
+  "approved": false,
+  "model": "qwen3_4b",
+  "domains": [
+    "coding",
+    "math",
+    "if"
+  ],
+  "seed": 42,
+  "random_fractions": [
+    0.05,
+    0.1,
+    0.2,
+    0.3
+  ],
+  "nested_random": true,
+  "full_pool": "all_admissible_unique_problems_in_the_frozen_domain_candidate_pool",
+  "training": {
+    "method": "full",
+    "epochs": 2,
+    "learning_rate": 5e-06,
+    "max_length": 8192,
+    "micro_batch_size": 4,
+    "gradient_accumulation_steps": 8,
+    "world_size": 1,
+    "global_batch_size": 32,
+    "bf16": true,
+    "gradient_checkpointing": true,
+    "packing": false,
+    "warmup_ratio": 0.03,
+    "weight_decay": 0.01,
+    "logging_steps": 5,
+    "dataloader_num_workers": 4,
+    "fsdp": "none",
+    "length_grouping": true,
+    "require_optimized_linear_kernels": false,
+    "save_strategy": "epoch",
+    "save_total_limit": 3,
+    "save_only_model": false,
+    "optimizer": "adamw_torch_fused",
+    "fsdp_reshard_after_forward": true,
+    "pad_to_multiple_of": 8,
+    "learning_rates": [
+      5e-06,
+      1e-05
+    ],
+    "learning_rates_status": "user_confirmed_20261201",
+    "lr_scheduler_type": "cosine",
+    "adam_beta1": 0.9,
+    "adam_beta2": 0.999,
+    "adam_epsilon": 1e-08,
+    "max_grad_norm": 1.0,
+    "dataloader_prefetch_factor": 2,
+    "epochs_by_method": {
+      "full": 1,
+      "random05": 3,
+      "random10": 2,
+      "random20": 2,
+      "random30": 2
+    },
+    "parameter_scope": "all_parameters_including_embeddings_and_lm_head",
+    "master_parameter_dtype": "float32",
+    "forward_dtype": "bfloat16",
+    "weight_decay_policy": "HF_Trainer_decay_groups_exclude_bias_and_norm_record_actual_groups"
+  },
+  "evaluation": {
+    "temperature": 0,
+    "top_p": 1,
+    "max_tokens": 4096,
+    "math_max_tokens": 8192,
+    "thinking": false,
+    "replicas": 8,
+    "tensor_parallel_size": 1,
+    "max_num_seqs_per_replica": 64,
+    "max_model_len": 16384,
+    "gpu_memory_utilization": 0.9,
+    "benchmarks": {
+      "coding": [
+        "livecodebench",
+        "mbpp_plus",
+        "bigcodebench"
+      ],
+      "math": [
+        "aime25",
+        "aime26",
+        "olympiad",
+        "gsm_plus",
+        "hmmt_feb_2026"
+      ],
+      "if": [
+        "ifbench",
+        "multi_if",
+        "ifscale"
+      ]
+    },
+    "selection_on_test": false,
+    "checkpoint": "each_epoch_after_training",
+    "code_execution": "network_disabled_container_required",
+    "epochs": [
+      1,
+      2,
+      3
+    ],
+    "primary_epoch": "last_epoch_for_method",
+    "select_best_on_benchmark": false,
+    "protocol_notes": {
+      "generation": "project-defined greedy single sample; budgets are not universal official defaults",
+      "ifeval": "official strict/loose prompt and instruction metrics",
+      "ifbench": "official loose prompt accuracy primary; strict secondary",
+      "multi_if": "official four-metric mean per turn and across turns; English-only, not multilingual paper aggregate",
+      "math500_aime_gsm_plus": "project Math-Verify answer-equivalence protocol, not a universal official script",
+      "ifscale": "ifscale_local_single_attempt_v1: official keyword rules; no external coherence judge; report every density plus macro constraint accuracy",
+      "hmmt_feb_2026": "MathArena dataset train split is final_test only, 33 tasks; project Math-Verify, not official MathArena scoring"
+    },
+    "max_num_batched_tokens": 8192,
+    "enable_chunked_prefill": true,
+    "runtime_lora_switching": false,
+    "max_lora_rank": 64,
+    "benchmark_budgets": {
+      "livecodebench": {
+        "max_output_tokens": 2000,
+        "context_tokens": 16384,
+        "output_basis": "official_locked_runner_default",
+        "source_url": "https://raw.githubusercontent.com/LiveCodeBench/LiveCodeBench/28fef95ea8c9f7a547c8329f2cd3d32b92c1fa24/lcb_runner/runner/parser.py",
+        "notes": "Official output default2000; no common context limit specified. Context16384 is project capacity, not official requirement."
+      },
+      "mbpp_plus": {
+        "max_output_tokens": 768,
+        "context_tokens": 2048,
+        "output_basis": "official_locked_vllm_default",
+        "source_url": "https://raw.githubusercontent.com/evalplus/evalplus/26d6d00bb1fd0fa37f39c99d5290da67891d1c5e/evalplus/provider/base.py",
+        "notes": "Same EvalPlus vLLM context2048 default.",
+        "context_source_url": "https://raw.githubusercontent.com/evalplus/evalplus/26d6d00bb1fd0fa37f39c99d5290da67891d1c5e/evalplus/provider/vllm.py"
+      },
+      "bigcodebench": {
+        "max_output_tokens": 1280,
+        "context_tokens": 12800,
+        "output_basis": "official_locked_runner_default",
+        "source_url": "https://raw.githubusercontent.com/bigcode-project/bigcodebench/09dd993f46c3fbf3a799465bb96d524edcb0b199/bigcodebench/generate.py",
+        "notes": "Official run_codegen output1280/context12800."
+      },
+      "aime25": {
+        "max_output_tokens": 8192,
+        "context_tokens": 16384,
+        "output_basis": "project_fallback_no_universal_official_budget",
+        "source_url": "https://huggingface.co/datasets/math-ai/aime25",
+        "notes": "Competition questions do not define LLM token budgets."
+      },
+      "aime26": {
+        "max_output_tokens": 8192,
+        "context_tokens": 16384,
+        "output_basis": "project_fallback_no_universal_official_budget",
+        "source_url": "https://huggingface.co/datasets/math-ai/aime26",
+        "notes": "Competition questions do not define LLM token budgets."
+      },
+      "olympiad": {
+        "max_output_tokens": 2048,
+        "context_tokens": 16384,
+        "output_basis": "official_locked_text_model_example",
+        "source_url": "https://raw.githubusercontent.com/OpenBMB/OlympiadBench/ba5b26a7e2849940b598a9159c1190daa2b9175f/inference/code/evaluators/deepseek_evaluator.py",
+        "notes": "Author DeepSeekMath text example and GPT4 text example use2048; not mandatory for every model. No universal context cap;16384 is project choice."
+      },
+      "gsm_plus": {
+        "max_output_tokens": 2048,
+        "context_tokens": 16384,
+        "output_basis": "official_local_runner_default",
+        "source_url": "https://raw.githubusercontent.com/qtli/GSM-Plus/3474129ec12fcd3e8ac08cb037aca1928efca98c/scripts/general_model_inference.py",
+        "notes": "Author local vLLM CLI default2048; project uses own zero-shot prompt/MathVerify, not exact few-shot paper reproduction.",
+        "source_revision": "3474129ec12fcd3e8ac08cb037aca1928efca98c",
+        "source_sha256": "114333d4f751d0eeb4726ca419e69bf4c00e46c048375d86ef0cf1fcec1fc0a2"
+      },
+      "ifbench": {
+        "max_output_tokens": 4096,
+        "context_tokens": 16384,
+        "output_basis": "project_fallback_official_model_dependent",
+        "source_url": "https://github.com/allenai/IFBench/tree/488918665d53f867fa908a293769ec6e71e74aec",
+        "notes": "Authors specify temp0 but vary generated-token cap by model;4096/16384 are explicit nonthinking project choices."
+      },
+      "multi_if": {
+        "max_output_tokens": 1024,
+        "context_tokens": 16384,
+        "output_basis": "official_locked_local_vllm_default",
+        "source_url": "https://raw.githubusercontent.com/facebookresearch/Multi-IF/1cdb53ed18499ad729e0766e5d3099dd5344406f/multi_turn_instruct_following_eval_vllm.py",
+        "notes": "1024 per turn, cumulative user+assistant history must fit context. Keep project greedy protocol; author example sampling differs."
+      },
+      "hmmt_feb_2026": {
+        "max_output_tokens": 8192,
+        "context_tokens": 16384,
+        "output_basis": "project_frozen_budget",
+        "notes": "MathArena 33-task dataset; project Math-Verify boxed-answer judging, not MathArena judge replication."
+      },
+      "ifscale": {
+        "max_output_tokens": 8192,
+        "context_tokens": 16384,
+        "output_basis": "project_frozen_budget",
+        "notes": "Official prompt/rules, density10..500 step10 seeds0..4; one local greedy answer, no external coherence judge/retry. Adapted metric."
+      }
+    },
+    "budget_policy": "per_benchmark_official_runner_defaults_where_published_explicit_project_fallback_otherwise",
+    "report_all_saved_epochs": true,
+    "model_family": "qwen3",
+    "tool_parser": "hermes",
+    "served_model_name": "target-qwen3-4b"
+  },
+  "development": {
+    "coding_source": "taco_train",
+    "per_skill": 50,
+    "allow_overlap": true,
+    "on_shortage": "fail_and_report",
+    "math": "finalize_after_exp001_50_per_skill",
+    "if": "finalize_after_exp001_50_per_skill",
+    "publication": "after_exp001",
+    "exp001_overlap": "record_exposure_not_independent_validation",
+    "coding": "finalize_after_exp001_from_train_50_per_skill",
+    "test_policy": "final_evaluation_only_never_development"
+  },
+  "hardware": {
+    "gpu_count": 8,
+    "gpu_memory_gb": 141,
+    "gpu_uuids": [],
+    "throughput_preflight": {
+      "required": true,
+      "fixed_global_batch_size": 32,
+      "micro_accumulation_candidates": [
+        [
+          4,
+          8
+        ],
+        [
+          2,
+          16
+        ]
+      ],
+      "warmup_steps": 2,
+      "measured_steps": 5,
+      "record": [
+        "valid_input_tokens_per_second",
+        "supervised_tokens_per_second",
+        "peak_memory_per_gpu",
+        "step_seconds"
+      ],
+      "select": "highest measured useful-token throughput passing full-length backward and resume",
+      "note": "server acceptance only; freeze one common setting before formal runs; do not auto-increase global batch",
+      "execution": "server_agent_manual_measurement_required_not_automatic_tuner",
+      "world_size_candidates": [
+        1,
+        2
+      ],
+      "micro_accumulation_candidates_by_world_size": {
+        "1": [
+          [
+            4,
+            8
+          ],
+          [
+            2,
+            16
+          ]
+        ],
+        "2": [
+          [
+            4,
+            4
+          ],
+          [
+            2,
+            8
+          ]
+        ]
+      }
+    },
+    "description": "8 x H200 141GB; six independent groups with explicit 1/1/2/2/1/1 GPU lanes; measured server acceptance required"
+  },
+  "runtime": {
+    "execution": "server",
+    "offline": true,
+    "automatic_parameter_changes": false,
+    "require_server_smoke": true,
+    "pipeline": {
+      "enabled": true,
+      "lanes": 6,
+      "gpus_per_lane": 1,
+      "cpu_grading_workers": 2,
+      "grader_cpus_per_job": 8,
+      "grader_memory_gb": 48,
+      "base_port": 8000,
+      "port_stride": 100,
+      "stable_job_assignment": "domain_learning_rate_group_modulo_lanes",
+      "overlap": "six_independent_domain_lr_groups_with_async_cpu_grading",
+      "applies_to": [
+        "ordinary_branches",
+        "nice_sft_branches"
+      ],
+      "nice_gradient_phase": "exclusive_all_8_gpus",
+      "method_order": [
+        "random10",
+        "random20",
+        "random30",
+        "random05",
+        "full"
+      ],
+      "lane_gpu_counts": [
+        1,
+        1,
+        2,
+        2,
+        1,
+        1
+      ],
+      "layout_name": "six_groups_mixed",
+      "layout_note": "Explicit allocation, not a measured throughput optimum. Freeze geometry after executing-site short comparison."
+    },
+    "checkpoint_cleanup": {
+      "enabled": true,
+      "after": "all_branch_evaluations_verified",
+      "preserve": "last_checkpoint_and_all_results_costs_identity_state_receipts",
+      "recoverability": "validated_receipt_skips_completed_branch_last_checkpoint_remains_loadable",
+      "preserve_last": true
+    },
+    "initial_evaluation_order": "before_any_formal_training",
+    "initial_replicas": 8,
+    "gpu_monitor": {
+      "enabled": true,
+      "interval_seconds": 5,
+      "required_at_start": true,
+      "scope": "all_eight_authorized_GPUs",
+      "metrics": [
+        "gpu_utilization_percent",
+        "memory_controller_utilization_percent",
+        "memory_used_bytes",
+        "memory_total_bytes",
+        "power_watts"
+      ]
+    }
+  },
+  "estimate": {
+    "aggregate_training_tokens_per_second": [
+      5000,
+      20000
+    ],
+    "aggregate_generation_tokens_per_second": [
+      500,
+      2500
+    ],
+    "status": "planning_assumptions_not_measured",
+    "random_plus_full_multiplier": 2.35
+  },
+  "domain_pool_policy": {
+    "coding": {
+      "method": "all_admissible"
+    },
+    "math": {
+      "method": "hierarchical_proportional_without_replacement",
+      "repo": "project-numina/NuminaMath-1.5",
+      "count": 50000,
+      "seed": 42,
+      "strata": [
+        "source",
+        "problem_type"
+      ],
+      "rounding": "largest_remainder_exact_total",
+      "sampling_stage": "before_admission",
+      "status": "confirmed",
+      "sft_enrichment_required": false,
+      "proof_policy": {
+        "sft": "include_if_other_admission_rules_pass",
+        "development": "exclude",
+        "automatic_evaluation": "exclude"
+      }
+    },
+    "if": {
+      "method": "all_admissible"
+    }
+  },
+  "postprocessing": {
+    "required": true,
+    "timing": "after_training_and_benchmark",
+    "skill_schema": "configs/ordinary/skills.json",
+    "math_labels": "inherit_native_problem_type_and_audit_mapping",
+    "task_split_per_skill": 50,
+    "length_primary": "answer_tokens",
+    "length_others": [
+      "answer_chars",
+      "prompt_tokens",
+      "length"
+    ],
+    "publication": "distribution_and_future_train_dev_manifests",
+    "label_policy": "native_only_defer_unmapped_no_teacher"
+  },
+  "admission_boundaries": {
+    "rerun_all_code_solutions": false,
+    "verify_math_derivations": false,
+    "verify_all_if_constraints": false,
+    "deduplication": "normalized_exact_question",
+    "missing_skill_labels": "retain_unlabeled_defer_annotation_exclude_from_skill_development",
+    "max_length_status": "8192_retained_pending_final50k_full_pool_length_audit_no_silent_truncation"
+  },
+  "confirmed_parameters": {
+    "epochs_by_method": {
+      "full": 1,
+      "random05": 3,
+      "random10": 2,
+      "random20": 2,
+      "random30": 2
+    },
+    "checkpoint_saving": "each_epoch",
+    "benchmark_evaluation": "each_saved_epoch",
+    "primary_report": "last_epoch_for_method_no_test_selection"
+  },
+  "nice": {
+    "enabled": true,
+    "config": "configs/ordinary/exp001_qwen3_4b_nice.json",
+    "order": "after_ordinary_baseline_training_and_evaluation"
+  },
+  "recipe_scope": "exp001_and_its_nice_only_not_future_experiment_defaults",
+  "rerun_policy": {
+    "old_run_mutation": false,
+    "reuse_raw_assets": true,
+    "reuse_tokenized_cache": false,
+    "all_initial_before_sft": true,
+    "model_revision": "1cfa9a7208912126459214e8b04321603b3df60c",
+    "server_preflight_required": true
+  }
+}

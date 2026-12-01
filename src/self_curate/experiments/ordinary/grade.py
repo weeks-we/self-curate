@@ -104,6 +104,9 @@ def summarize(key,results):
              'count':n,'correct':sum(bool(r['correct']) for r in results),
              'score':sum(bool(r['correct']) for r in results)/n,'per_task':results}
     if key=='olympiad':summary['metric']='official_mathjudger_accuracy'
+    if key=='ifscale':
+        from .ifscale import summarize as ifscale_summary
+        summary.update(ifscale_summary(results))
     if key in ('ifeval','ifbench'):
         summary['strict_prompt_accuracy']=sum(r.get('strict',r['correct']) for r in results)/n
         summary['loose_prompt_accuracy']=sum(r['loose'] for r in results)/n
@@ -187,7 +190,10 @@ def grade(key,tasks_file,predictions,output,*,grader_root=None,evalplus_data=Non
             if prediction.get('proxy_test'):
                 raise ValueError('Proxy API generations cannot enter formal benchmark results')
             answers=prediction['answers']
-            if key in ('ifeval','ifbench','multi_if'):
+            if key=='ifscale':
+                from .ifscale import grade as ifscale_grade
+                value=ifscale_grade(task,answers[0],grader_root)
+            elif key in ('ifeval','ifbench','multi_if'):
                 value=if_grade(key,task,answers,grader_root)
             elif key=='taco_dev':
                 from .taco_grade import check

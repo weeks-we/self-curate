@@ -78,3 +78,8 @@ Math Numina1.5 source->problem_type proportional50k,seed42; proof SFT allowed,
 auto-eval proofs excluded. Future50-per-skill development uses TRAIN only afterEXP001.
 One experiment handoff; all assets/images/receipts are prepared and accepted on the executing site. LocalCPU only.
 Real full-SFT/FSDP2/optimizer-resume/vLLM/official-container acceptance remains server work.
+
+
+## 2026-12-01 active EXP001 rerun override
+
+For the NEW rerun, use docs/HANDOFF_EXP001_QWEN3_4B_ZH.md and configs/ordinary/exp001_qwen3_4b{,_nice}.json, sources_qwen3_4b.json. Original Qwen3-4B non-thinking; WD0.01; original LR/seed/epochs/global32/max8192; ordinary explicit six-lane [1,1,2,2,1,1] layout (single-GPU and two-GPU FSDP2, global32; benchmark layout before approval); final checkpoint retained. Eleven benchmarks: remove HumanEval+/MATH500/IFEval, add HMMT Feb2026 and explicitly adapted IFScale (no external coherence judge/retry), no LCB Pro. Legacy 9B configs/runs retain their original meaning and must not be overwritten. Only this explicit profile opts into the rerun.

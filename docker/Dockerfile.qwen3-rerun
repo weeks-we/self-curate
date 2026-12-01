@@ -1,0 +1,25 @@
+# Derive new images from the executing site's digest-pinned EXP001 GPU/grader
+# images. Build this file separately for each base; never replace an old tag.
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE} AS runtime
+WORKDIR /app
+COPY pyproject.toml README.md ./
+COPY src ./src
+COPY configs/ordinary ./configs/ordinary
+COPY configs/baselines ./configs/baselines
+COPY docs/baselines/upstream.lock.json ./docs/baselines/upstream.lock.json
+# Preserve the accepted CUDA/PyTorch/vLLM stack. No blind upgrades.
+RUN python -m pip install --no-deps -e . && python -m pip check
+# The runtime uses the v5.22 Trainer API (fractional warmup_steps, FSDP2,
+# train_sampling_strategy). A different inherited version needs a new acceptance.
+RUN python -c "import importlib.metadata as m; assert m.version('transformers') == '5.22.0'; import pandas, pyarrow; print('inherited pandas',pandas.__version__)"
+RUN python -m compileall -q /app/src && python -m pip freeze > /opt/qwen3-rerun-environment.freeze.txt
+ENV HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 TRANSFORMERS_OFFLINE=1 TOKENIZERS_PARALLELISM=false
+FROM runtime AS gpu
+RUN python -c "import importlib,json; s=json.load(open('/app/configs/ordinary/environment_qwen3_4b.json')); [importlib.import_module(n) for n in s['required_modules_by_target']['gpu']]"
+ENTRYPOINT ["python", "-m", "self_curate.experiments.ordinary"]
+
+# ServerBackend supplies an explicit python worker command for CPU grading.
+FROM runtime AS grader
+RUN python -c "import importlib,json; s=json.load(open('/app/configs/ordinary/environment_qwen3_4b.json')); [importlib.import_module(n) for n in s['required_modules_by_target']['grader']]"
+ENTRYPOINT []

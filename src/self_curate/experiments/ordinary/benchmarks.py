@@ -18,13 +18,32 @@ def decode(value):
 
 def missing_turn_fields(row):
     # Official three-turn metric needs every prompt, constraint ID and kwargs cell.
-    return [key for key in ('turn_3_prompt','turn_3_instruction_id_list','turn_3_kwargs')
-            if row.get(key) is None or (isinstance(row.get(key),str) and not row[key].strip())]
+    missing=[]
+    for turn in (1,2,3):
+        for field in ('prompt','instruction_id_list','kwargs'):
+            key=f'turn_{turn}_{field}'
+            value=row.get(key)
+            if value is None or (isinstance(value,str) and not value.strip()):
+                missing.append(key);continue
+            try: value=decode(value)
+            except (ValueError,TypeError):
+                missing.append(key+':invalid_json');continue
+            if field=='prompt':
+                if not isinstance(value,dict) or value.get('role')!='user' or not isinstance(value.get('content'),str) or not value['content'].strip():
+                    missing.append(key+':invalid_user_prompt')
+            elif not isinstance(value,list):missing.append(key+':not_list')
+        try:
+            ids=decode(row.get(f'turn_{turn}_instruction_id_list'))
+            kwargs=decode(row.get(f'turn_{turn}_kwargs'))
+            if isinstance(ids,list) and isinstance(kwargs,list) and (len(ids)!=len(kwargs) or any(not isinstance(v,str) for v in ids) or any(not isinstance(v,dict) for v in kwargs)):
+                missing.append(f'turn_{turn}:invalid_constraints')
+        except (ValueError,TypeError):pass
+    return missing
 
 
 def task(key, row, *, source_revision=None, row_index=None):
     turns=None
-    if key in ('math500','aime25','aime26'):
+    if key in ('math500','aime25','aime26','hmmt_feb_2026'):
         question=row['problem']; gold=row['answer']
     elif key=='gsm_plus':
         question=row['question']; gold=row['answer']
@@ -53,13 +72,14 @@ def task(key, row, *, source_revision=None, row_index=None):
     else:
         raise ValueError('Unknown benchmark: '+key)
     prompt=question
-    if key in ('math500','aime25','aime26','gsm_plus','olympiad'):
+    if key in ('math500','aime25','aime26','hmmt_feb_2026','gsm_plus','olympiad'):
         prompt+='\n\nShow your solution and put the final answer in \\boxed{}.'
     if key in ('humaneval_plus','mbpp_plus','livecodebench','bigcodebench'):
         if key=='livecodebench' and row.get('starter_code'):
             prompt+='\n\nStarter code:\n'+row['starter_code']
         prompt+='\n\nReturn the complete Python code in a fenced code block.'
     identifier=str(row.get('task_id',row.get('unique_id',row.get('id',row.get('key',row.get('question_id',digest(question)))))))
+    if key=='hmmt_feb_2026':identifier=str(row['problem_idx'])
     if key=='gsm_plus':
         identifier=digest({'revision':source_revision,'row_index':row_index,'record':row})
     if key=='livecodebench':
@@ -105,6 +125,9 @@ def prepare_benchmarks(lock, bindings, output):
             asset=read(Path(bindings['evalplus_root'])/'manifest.json')[key]
             if sha(asset['path'])!=asset['sha256']:raise ValueError('EvalPlus cache checksum mismatch')
             source_rows=rows(asset['path']);evalplus=asset['path']
+        elif key=='ifscale':
+            from .ifscale import tasks as ifscale_tasks
+            source_rows=ifscale_tasks(bindings['paths'][key])
         else:source_rows=load_local(bindings['paths'][key],spec)
         for index,row in enumerate(source_rows):
             source_count+=1
@@ -114,12 +137,13 @@ def prepare_benchmarks(lock, bindings, output):
                 if missing:
                     excluded.append({'row_index':index,'reason':'incomplete_three_turn_conversation','missing_fields':missing,'record_hash':digest(row),'raw':row})
                     continue
-            value=task(key,row,source_revision=spec.get('revision'),row_index=index)
+            value=row if key=='ifscale' else task(key,row,source_revision=spec.get('revision'),row_index=index)
             if value is not None:
                 values.append(value)
         if not values or len({v['id'] for v in values})!=len(values):
             raise ValueError('Empty/duplicate benchmark IDs: '+key)
         expected=spec.get('expected_count')
+        if spec.get('require_expected_count') and (type(expected) is not int or expected<1):raise ValueError('Missing frozen benchmark denominator: '+key)
         if expected is not None and len(values)!=expected:raise ValueError('Pinned benchmark denominator changed: '+key)
         if key=='multi_if' and spec.get('expected_english_records') is not None and (english_count!=spec['expected_english_records'] or len(excluded)!=spec['expected_excluded_records']):raise ValueError('Multi-IF complete-turn exclusion scope changed')
         file=output/(key+'.jsonl')

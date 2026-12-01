@@ -42,7 +42,7 @@ def verify_lock(lock):
         raise ValueError('Source lock hash mismatch')
 
 
-def download(lock, storage, *, include_models=False):
+def download(lock, storage, *, include_models=False, bindings_output=None):
     from huggingface_hub import snapshot_download
     verify_lock(lock)
     root = Path(storage)
@@ -70,7 +70,10 @@ def download(lock, storage, *, include_models=False):
             path = snapshot_download(spec['repo'], repo_type=spec['kind'], revision=spec['revision'],
                                      cache_dir=root/'hf', allow_patterns=spec.get('allow_patterns'))
             results[name] = str(Path(path).resolve())
-    write(root/'source-bindings.json', {'lock_hash':lock['lock_hash'],'paths':results})
+    target=Path(bindings_output) if bindings_output else root/'source-bindings.json'
+    value={'lock_hash':lock['lock_hash'],'paths':results}
+    if target.exists() and read(target)!=value:raise ValueError('Never replace existing source bindings; choose a new output')
+    write(target,value)
     return results
 
 

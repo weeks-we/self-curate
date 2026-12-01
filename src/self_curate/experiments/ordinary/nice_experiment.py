@@ -1,4 +1,4 @@
-"""EXP001 NICE control: 20x4 reference rollouts, 3000 gradients, four SFT branches."""
+"""EXP001 NICE control: 20x20 reference rollouts, 3000 gradients, four SFT branches."""
 import copy
 import csv
 import math
@@ -33,13 +33,13 @@ def as_task(record):
 
 def prepare(main,pool,output,*,synthetic=False):
     from .workflow import code_hash
-    if main.get('model')!='qwen9b':raise ValueError('NICE requires the main Qwen3.5-9B model')
+    if main.get('model') not in ('qwen9b','qwen3_4b'):raise ValueError('NICE requires a supported main experiment model')
     cfg=config_for(main);rates=learning_rates(main)
     from .configuration import nice as validate_nice_config
     validate_nice_config(main,cfg)
-    if cfg['schema']!='ordinary-nice-v1' or cfg['tasks']!=20 or not isinstance(cfg['rollouts_per_task'],int) or cfg['rollouts_per_task']<1 or cfg['candidates']!=3000 or cfg['select_per_group']!=1000:
-        raise ValueError('NICE frozen 20/4/3000/1000 design mismatch')
-    if cfg['epochs']!=1 or cfg['model']!='qwen9b':raise ValueError('NICE requires Qwen9B and one epoch')
+    if cfg['schema']!='ordinary-nice-v1' or cfg['tasks']!=20 or type(cfg['rollouts_per_task']) is not int or cfg['rollouts_per_task']!=20 or cfg['candidates']!=3000 or cfg['select_per_group']!=1000:
+        raise ValueError('NICE frozen task/rollout/candidate/subset design mismatch')
+    if cfg['epochs']!=1 or cfg['model']!=main['model']:raise ValueError('NICE requires the main experiment model and one epoch')
     root=Path(output)
     if root.exists():raise FileExistsError('Create a fresh NICE plan')
     pool=Path(pool);manifest=read(pool/'manifest.json')
@@ -69,6 +69,7 @@ def prepare(main,pool,output,*,synthetic=False):
 
 def _check(plan,backend):
     from .workflow import code_hash
+    if plan['nice']['tasks']!=20 or type(plan['nice']['rollouts_per_task']) is not int or plan['nice']['rollouts_per_task']!=20:raise ValueError('Formal NICE plan requires 20 tasks x 20 rollouts = 400')
     if plan['plan_hash']!=digest({k:v for k,v in plan.items() if k!='plan_hash'}):raise ValueError('NICE plan changed')
     if plan['source_code_hash']!=code_hash():raise ValueError('NICE code changed after freeze')
     for key in ('tasks','candidates'):
@@ -80,6 +81,8 @@ def worker_stage(plan,backend,records,output,mode,*,probe=False):
     import numpy as np
     root=Path(output);root.mkdir(parents=True,exist_ok=True)
     if backend.kind=='mock':
+        from .nice_cost import worker_cost
+        worker_cost(root,mode,synthetic=True)
         result=[];d=plan['nice']['score']['projection_dimension']
         for record in records:
             if mode=='rollout':
@@ -100,7 +103,12 @@ def worker_stage(plan,backend,records,output,mode,*,probe=False):
     if len(uuids)!=8 or len(set(uuids))!=8 or not all(u.startswith('GPU-') for u in uuids):raise ValueError('NICE needs eight authorized GPU UUIDs')
     from .gpu_ownership import assert_idle
     assert_idle(uuids)
-    children=[];streams=[]
+    from .nice_cost import worker_cost
+    worker_cost(root,mode)  # Refuse unknown earlier attempts, never lose their cost.
+    attempt=root/'attempts'/(run_id()+'.json');tick=time.monotonic()
+    attempt_identity=digest({'mode':mode,'records':records,'model':initial['identity']})
+    write(attempt,{'status':'running','identity':attempt_identity})
+    status='failed';children=[];streams=[]
     try:
         for rank,gpu in enumerate(uuids[:min(8,len(records))]):
             shard=records[rank::min(8,len(records))]
@@ -109,13 +117,15 @@ def worker_stage(plan,backend,records,output,mode,*,probe=False):
                 'training':{**main['training'],**plan['nice']['training_overrides']},
                 'rollout':{**plan['nice']['rollout'],'max_new_tokens':plan['nice']['gradient_smoke']['max_new_tokens'] if probe else plan['nice']['rollout']['max_new_tokens']},
                 'optimizer_state':plan.get('scoring_optimizer'),
+                'warmup_data_sha256':plan.get('warmup_data_sha256'),
+                'warmup_config_hash':plan.get('warmup_config_hash'),
                 'score':plan['nice']['score'],'seed':plan['nice']['seed'],'mode':mode,'gpu_uuid':gpu,
                 'model_path':initial['base_path'],'model_hash':initial['identity'],'loader':initial['loader'],
                 'records':str(file.resolve()),'records_sha256':sha(file),'source_code_hash':plan['source_code_hash'],
                 'output':str((root/f'rank-{rank}').resolve()),'gradient_probe_only':probe}
             job_file=root/f'job-{rank}.json';write(job_file,job)
             stream=(root/f'rank-{rank}-{run_id()}.log').open('a',encoding='utf-8');streams.append(stream)
-            env=dict(os.environ,CUDA_VISIBLE_DEVICES=gpu,HF_HUB_OFFLINE='1',TRANSFORMERS_OFFLINE='1',HF_DATASETS_OFFLINE='1')
+            env=dict(os.environ,CUBLAS_WORKSPACE_CONFIG=':4096:8',CUDA_VISIBLE_DEVICES=gpu,HF_HUB_OFFLINE='1',TRANSFORMERS_OFFLINE='1',HF_DATASETS_OFFLINE='1')
             for key in ('RANK','LOCAL_RANK','WORLD_SIZE','LOCAL_WORLD_SIZE'):env.pop(key,None)
             children.append(subprocess.Popen([sys.executable,'-m','self_curate.experiments.ordinary.nice_worker','--job',str(job_file)],env=env,stdout=stream,stderr=subprocess.STDOUT))
         while any(p.poll() is None for p in children):
@@ -127,6 +137,7 @@ def worker_stage(plan,backend,records,output,mode,*,probe=False):
             raise ValueError('NICE shards used different coordinates/initial adapters')
         values=[r for v in complete for r in v['records']]
         write(root/'complete.json',{'records':values,'shards':complete,'mode':mode,'probe':probe})
+        status='complete'
         return values
     finally:
         for p in children:
@@ -135,6 +146,10 @@ def worker_stage(plan,backend,records,output,mode,*,probe=False):
             try:p.wait(timeout=15)
             except subprocess.TimeoutExpired:p.kill();p.wait()
         for stream in streams:stream.close()
+        elapsed=time.monotonic()-tick
+        write(attempt,{'status':status,'identity':attempt_identity,'wall_seconds':elapsed,
+                       'allocated_gpu_hours':elapsed*len(children)/3600,'gpu_count':len(children)})
+        worker_cost(root,mode)
 
 
 def grade_records(backend,tasks,records,output):
@@ -209,6 +224,8 @@ def validate_gradient_receipt(plan,backend):
 def branch_config(plan):
     base=copy.deepcopy(plan['main'])
     base['training'].update(plan['nice']['training_overrides'])
+    base['runtime']['pipeline'].update(lanes=2,gpus_per_lane=4)
+    base['runtime']['pipeline'].pop('lane_gpu_counts',None)
     # These are optimizer-progress nodes of ONE epoch, not main experiment epoch3.
     base['evaluation'].pop('epochs',None);base['evaluation'].pop('primary_epoch',None)
     base['evaluation'].update(checkpoint='all_progress_after_one_epoch',
@@ -231,6 +248,18 @@ def execute(plan_file,backend,output,*,resume=False,gradient_smoke=False):
         write(root/'identity.json',identity);write(root/'frozen-plan.json',plan)
         state=read(root/'state.json') if (root/'state.json').exists() else {'branches':{},'phase':'prepared'}
         if (root/'complete.json').exists():
+            completion=read(root/'complete.json')
+            validate_completion(plan,state,completion)
+            if not completion.get('cost_summary_sha256') or not (root/'cost-summary.json').is_file():raise ValueError('Legacy/incomplete NICE receipt is not resumable; preserve old run and use its frozen code/environment')
+            if completion.get('cost_summary_sha256')!=sha(root/'cost-summary.json'):raise ValueError('NICE cost summary changed or missing')
+            from .nice_cost import summarize
+            if backend.kind=='real' and plan['nice'].get('warmup',{}).get('enabled'):
+                reference=read(root/'warmup/reference.json')
+                backend.verify_model(reference['scoring_reference'])
+                from .nice_optimizer import verify
+                verify(reference['scoring_optimizer'],reference['scoring_reference']['identity'],data_sha256=sha(root/'warmup/data.jsonl'),config_hash=reference['config_hash'])
+            saved_cost=read(root/'cost-summary.json')
+            if summarize(plan,state,root,persist=False)!=saved_cost:raise ValueError('NICE costs changed')
             if read(root/'complete.json')['plan_hash']!=plan['plan_hash']:raise ValueError('NICE completion identity changed')
             for saved in state['branches'].values():
                 if hasattr(backend,'verify_model'):
@@ -321,12 +350,40 @@ def execute(plan_file,backend,output,*,resume=False,gradient_smoke=False):
                                     result=evaluate_tasks(backend,cfg,model,plan['tasks'],folder/'taco_dev')
                             else:result=backend.evaluate(job,cfg,model,benchmark,folder,resume=resume)
                             saved.setdefault('evaluations',{})[eval_key]=result;write(root/'state.json',state)
-        report(plan,state,root)
-        write(root/'complete.json',{'plan_hash':plan['plan_hash'],'branches':4,'training_checkpoints':12,
-              'evaluation_results':60,'optimizer_steps_per_branch':checkpoint_steps[-1],
-              'checkpoint_steps':checkpoint_steps,'same_task_validation_is_diagnostic':True,'synthetic':plan['synthetic']})
+        costs=report(plan,state,root)
+        completion={'plan_hash':plan['plan_hash'],'branches':4,'training_checkpoints':12,
+              'evaluation_results':12*(1+len(plan['nice']['evaluation']['benchmarks'])),'optimizer_steps_per_branch':checkpoint_steps[-1],
+              'checkpoint_steps':checkpoint_steps,'cost_summary_sha256':sha(root/'cost-summary.json'),
+              'training_and_scoring_gpu_hours':costs['training_and_scoring_gpu_hours'],'same_task_validation_is_diagnostic':True,'synthetic':plan['synthetic']}
+        validate_completion(plan,state,completion)
+        write(root/'complete.json',completion)
         phase('complete')
     return root
+
+
+def validate_completion(plan,state,completion):
+    """Require the exact frozen branch/node/evaluation sets before accepting completion."""
+    from .epoch_checkpoints import progress_steps
+    steps=progress_steps(plan['nice']['select_per_group'],branch_config(plan)['training']['global_batch_size'],plan['nice']['checkpoint_fractions'])
+    groups={'low','high'};selections=state.get('selections',{})
+    if set(selections)!=groups:raise ValueError('Incomplete NICE selections')
+    candidates={r['id'] for r in rows(plan['candidates'])};members={}
+    for group,selection in selections.items():
+        ids=selection['ids'];members[group]=set(ids)
+        if len(ids)!=plan['nice']['select_per_group'] or len(set(ids))!=len(ids) or selection['count']!=len(ids) or not set(ids)<=candidates:raise ValueError('Invalid NICE subset IDs')
+        if sha(selection['data'])!=selection['data_sha256'] or [r['id'] for r in rows(selection['data'])]!=ids:raise ValueError('NICE subset file/order changed')
+    if members['low']&members['high']:raise ValueError('NICE high/low overlap')
+    expected={g+'-lr'+format(lr,'.8g'):(g,lr) for g in groups for lr in plan['learning_rates']}
+    branches=state.get('branches',{})
+    if set(branches)!=set(expected):raise ValueError('Incomplete NICE branches')
+    keys={f'progress-{i}/{b}' for i in range(1,len(steps)+1) for b in ['taco_dev']+plan['nice']['evaluation']['benchmarks']}
+    for key,branch in branches.items():
+        group,lr=expected[key]
+        if branch.get('group')!=group or branch.get('learning_rate')!=lr:raise ValueError('NICE branch identity changed')
+        stages=branch['model']['epoch_checkpoints']
+        if [v['global_step'] for v in stages]!=steps or set(branch.get('evaluations',{}))!=keys:raise ValueError('Incomplete NICE checkpoints/evaluations')
+    counts={'branches':len(expected),'training_checkpoints':len(expected)*len(steps),'evaluation_results':len(expected)*len(keys),'checkpoint_steps':steps,'optimizer_steps_per_branch':steps[-1]}
+    if any(completion.get(k)!=v for k,v in counts.items()):raise ValueError('NICE completion counts changed')
 
 
 def report(plan,state,root):
@@ -338,12 +395,14 @@ def report(plan,state,root):
             cost=stage['model'].get('training_cost',{})
             base={'branch':key,'group':branch['group'],'learning_rate':branch['learning_rate'],'checkpoint':'progress-'+str(i),'global_step':stage.get('global_step'),
                   'progress':stage.get('progress'),'model_identity':stage['model']['identity'],
-                  'synthetic':plan['synthetic'],'unique_examples':1000,**cost}
+                  'synthetic':plan['synthetic'],'unique_examples':state['selections'][branch['group']]['count'],**cost}
+            if base['unique_examples']!=plan['nice']['select_per_group']:raise ValueError('NICE subset count mismatch')
             if not stage.get('synthetic') and 'global_step' in cost and cost['global_step']!=stage.get('global_step'):
                 raise ValueError('Checkpoint cost step mismatch')
-            for field in ('sample_exposures','input_tokens','supervised_tokens','train_wall_seconds'):
+            for field in ('sample_exposures','input_tokens','supervised_tokens','train_wall_seconds','gpu_hours'):
                 current=cost.get(field);prior=previous.get(field,0)
                 base['increment_'+field]=None if current is None or prior is None else current-prior
+            base['cumulative_gpu_hours']=cost.get('gpu_hours')
             previous=cost
             costs.append(base)
             for benchmark in ['taco_dev']+plan['nice']['evaluation']['benchmarks']:
@@ -355,12 +414,16 @@ def report(plan,state,root):
                                'grading_wall_seconds':usage.get('grading_wall_seconds'),
                                'evaluation_wall_seconds':usage.get('evaluation_wall_seconds'),'benchmark':benchmark,'metric':grade.get('metric'),'score':grade.get('score'),
                                'count':grade.get('count'),'correct':grade.get('correct'),'result_path':result['path']})
+    from .nice_cost import summarize
+    cost_summary=summarize(plan,state,root)
+    costs.extend({'branch':'auxiliary','checkpoint':v.get('checkpoint'),'synthetic':plan['synthetic'],**v} for v in cost_summary['phases'])
     fields=list(dict.fromkeys(k for r in scores for k in r));table(root/'summary.csv',scores,fields)
     table(root/'training_costs.csv',costs,list(dict.fromkeys(k for r in costs for k in r)))
     (root/'REPORT.md').write_text('# NICE validation\n\n20 held-out training tasks, '+str(plan['nice']['rollouts_per_task'])+' rollouts each, single scoring checkpoint, max task cosine, 3000 candidates, bottom/top1000; '+
-        '4 independent one-epoch SFT branches, 12 progress checkpoints, 60 evaluation groups.\n'+
+        '4 independent one-epoch SFT branches, 12 progress checkpoints, '+str(12*(1+len(plan['nice']['evaluation']['benchmarks'])))+' evaluation groups.\n'+
         'Original 20-task scores are diagnostic and not independent generalization. No checkpoint selection by benchmark.\n'+
-        'See summary.csv and training_costs.csv; synthetic values are not research measurements.\n',encoding='utf-8')
+        'See summary.csv, training_costs.csv and cost-summary.json. Warmup and rollout/gradient costs are separate; GPU hours use allocated time, not utilization. Synthetic values are not research measurements.\n',encoding='utf-8')
+    return cost_summary
 
 
 def main(argv=None):

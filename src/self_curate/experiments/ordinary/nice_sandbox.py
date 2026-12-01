@@ -45,11 +45,12 @@ def evaluate_tasks(backend,cfg,model,tasks,output):
 
 def prepare_tasks(backend,cfg,model,tasks,output):
     from .evaluation import generate
+    from .backend import served_name
     root=Path(output);root.mkdir(parents=True,exist_ok=True)
     backend.serve(model,cfg,root)
     tick=time.monotonic()
     generation=generate(tasks,root/'generation',endpoints=backend.endpoints(cfg),
-        model_id='selected' if model['adapter'] else 'target-qwen9b',model_hash=model['identity'],protocol=cfg['evaluation'],tokenizer=backend.generation_tokenizer(model))
+        model_id='selected' if model['adapter'] else served_name(cfg),model_hash=model['identity'],protocol=cfg['evaluation'],tokenizer=backend.generation_tokenizer(model))
     return (backend,model,tasks,root,generation,tick)
 
 

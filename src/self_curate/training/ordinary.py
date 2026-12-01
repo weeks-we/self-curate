@@ -54,8 +54,8 @@ def train(job, *, resume=False):
     from self_curate.training.supervision import training_config
     job = {**job, 'training': training_config(job['training'])}
     world=job['training'].get('world_size',8)
-    if world not in (4,8) or not torch.cuda.is_available() or int(os.environ.get('WORLD_SIZE','1')) != world:
-        raise ValueError('Use torchrun with the explicitly authorized four/eight-GPU group; no CPU fallback')
+    if world not in (1,2,4,8) or not torch.cuda.is_available() or int(os.environ.get('WORLD_SIZE','1')) != world:
+        raise ValueError('Use torchrun with the explicitly authorized one/two/four/eight-GPU group; no CPU fallback')
     visible = os.environ.get('CUDA_VISIBLE_DEVICES','').split(',')
     if len(visible) != world or visible != job['gpu_uuids'] or not all(x.startswith('GPU-') for x in visible):
         raise ValueError('GPU UUID authorization mismatch')
@@ -170,15 +170,34 @@ def train(job, *, resume=False):
             counts[3]+=1
             return loss
     class Logging(TrainerCallback):
+        def on_train_begin(self,args,state,control,**kwargs):
+            if state.is_world_process_zero:
+                optimizer=kwargs.get('optimizer')
+                if optimizer is None or not optimizer.param_groups:
+                    raise ValueError('Training recipe requires actual nonempty optimizer groups')
+                groups=[
+                    {'weight_decay':g.get('weight_decay'),'lr':g.get('lr'),
+                     'parameters':sum(p.numel() for p in g['params']),
+                     'parameter_dtypes':sorted({str(p.dtype) for p in g['params']})}
+                    for g in optimizer.param_groups]
+                write(output/'training-recipe.json',{'global_batch_size':cfg['global_batch_size'],
+                    'world_size':world,'micro_batch_size':cfg['micro_batch_size'],
+                    'gradient_accumulation_steps':cfg['gradient_accumulation_steps'],
+                    'total_optimizer_steps':state.max_steps,'warmup_ratio':cfg['warmup_ratio'],
+                    'resolved_warmup_steps':args.get_warmup_steps(state.max_steps),
+                    'weight_decay':cfg['weight_decay'],'optimizer_groups':groups,
+                    'resume_checkpoint':checkpoint,'supervision_policy':cfg.get('supervision_policy')})
+            return control
+
         def on_step_end(self,args,state,control,**kwargs):
             if state.global_step in planned_steps:control.should_save=True
             return control
 
         def on_save(self,args,state,control,**kwargs):
             totals=counts.clone()
-            torch.distributed.all_reduce(totals,op=torch.distributed.ReduceOp.SUM)
+            if torch.distributed.is_initialized():torch.distributed.all_reduce(totals,op=torch.distributed.ReduceOp.SUM)
             elapsed=torch.tensor(time.monotonic()-started,device=counts.device,dtype=torch.float64)
-            torch.distributed.all_reduce(elapsed,op=torch.distributed.ReduceOp.MAX)
+            if torch.distributed.is_initialized():torch.distributed.all_reduce(elapsed,op=torch.distributed.ReduceOp.MAX)
             if state.is_world_process_zero:
                 values={k:receipt_base[k]+int(v) for k,v in zip(receipt_base,totals.tolist())}
                 value={**values,'schema':'checkpoint-training-cost-v1','synthetic':False,
@@ -192,7 +211,7 @@ def train(job, *, resume=False):
                     'monetary_cost':None,'resume_checkpoint':checkpoint}
                 write(output/f'checkpoint-{state.global_step}'/'training-cost.json',value)
                 event(output,'checkpoint_cost',**value)
-            torch.distributed.barrier()
+            if torch.distributed.is_initialized():torch.distributed.barrier()
 
         def on_log(self,args,state,control,logs=None,**kwargs):
             event(output/'ranks'/str(rank),'consumed_work',session_id=session_id,step=state.global_step,
@@ -206,12 +225,12 @@ def train(job, *, resume=False):
                       gpu_peak_bytes=torch.cuda.max_memory_allocated(),elapsed_seconds=time.monotonic()-started)
     args=TrainingArguments(output_dir=str(output),num_train_epochs=cfg['epochs'],learning_rate=cfg['learning_rate'],
          per_device_train_batch_size=cfg['micro_batch_size'],gradient_accumulation_steps=cfg['gradient_accumulation_steps'],
-         bf16=True,gradient_checkpointing=False,lr_scheduler_type=cfg.get('lr_scheduler_type','linear'),
+         bf16=True,gradient_checkpointing=cfg['gradient_checkpointing'] if world==1 else False,lr_scheduler_type=cfg.get('lr_scheduler_type','linear'),
          adam_beta1=cfg.get('adam_beta1',.9),adam_beta2=cfg.get('adam_beta2',.999),adam_epsilon=cfg.get('adam_epsilon',1e-8),
          max_grad_norm=cfg.get('max_grad_norm',1.0),
-         fsdp=True,fsdp_config={'version':2,'reshard_after_forward':cfg.get('fsdp_reshard_after_forward',False),
+         fsdp=world>1,fsdp_config={'version':2,'reshard_after_forward':cfg.get('fsdp_reshard_after_forward',False),
               'auto_wrap_policy':'TRANSFORMER_BASED_WRAP','state_dict_type':'FULL_STATE_DICT',
-              'cpu_ram_efficient_loading':False,'activation_checkpointing':cfg['gradient_checkpointing']},
+              'cpu_ram_efficient_loading':False,'activation_checkpointing':cfg['gradient_checkpointing']} if world>1 else None,
          save_strategy=cfg['save_strategy'],save_total_limit=cfg['save_total_limit'],save_only_model=False,
          optim=cfg.get('optimizer','adamw_torch_fused'),dataloader_pin_memory=True,
          dataloader_persistent_workers=cfg['dataloader_num_workers']>0,

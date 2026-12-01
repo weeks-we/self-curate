@@ -1,6 +1,8 @@
 # 实验交接入口
 
-唯一完整执行交接：[第一次实验HANDOFF](HANDOFF_EXP001_ZH.md)。
+**当前新一轮执行交接：[EXP001 Qwen3-4B重跑](HANDOFF_EXP001_QWEN3_4B_ZH.md)。** 使用新profile与新计划；先复用现场原始资产，再加载新模型、HMMT/IFScale及派生环境。旧Qwen3.5-9B冻结实验和结果仍按[历史实验交接](HANDOFF_EXP001_ZH.md)解释；下文旧参数不用于新一轮启动。
+
+## 历史Qwen3.5-9B交接摘要（不用于当前Qwen3-4B启动）
 
 顺序固定为：工作站准备环境／镜像／模型／数据／benchmark → 轻量环境验收 → **原始基础模型Initial测全部12个benchmark** → 三领域Full／Random训练与逐epoch测评 → **coding NICE最后** → 汇总与打包。Initial未全部通过不得启动正式训练。
 

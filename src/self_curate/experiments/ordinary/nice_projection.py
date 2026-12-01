@@ -7,6 +7,9 @@ def project(parameters,dimension,seed,epsilon,*,moments=None,betas=(.9,.999),chu
     import torch,math
     if dimension<1 or dimension&(dimension-1):raise ValueError('GPU CountSketch dimension must be a power of two')
     device=parameters[0][1].device
+    # Strict mode selects deterministic CUDA scatter kernels, or raises if unsupported.
+    # Keep large gradient coordinates on GPU; never transfer every coordinate to CPU.
+    torch.use_deterministic_algorithms(True)
     raw=torch.zeros(dimension,device=device,dtype=torch.float64);adam=torch.zeros_like(raw)
     norm2=torch.zeros((),device=device,dtype=torch.float64);offset=0
     def logical(x,n):return (x>>n)&((1<<(64-n))-1)

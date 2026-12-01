@@ -79,6 +79,7 @@ def run(job):
     if (output/'identity.json').exists() and read(output/'identity.json')['hash']!=identity:
         raise ValueError('NICE shard resume identity mismatch')
     write(output/'identity.json',{'hash':identity})
+    torch.use_deterministic_algorithms(True)
     set_seed(job['seed'])
     tokenizer=AutoTokenizer.from_pretrained(job['model_path'],local_files_only=True)
     tokenizer.pad_token=tokenizer.pad_token or tokenizer.eos_token
@@ -92,9 +93,9 @@ def run(job):
     moments=None
     if job.get('optimizer_state'):
         receipt=job['optimizer_state']
-        if sha(receipt['path'])!=receipt['sha256']:raise ValueError('Warmup optimizer checksum mismatch')
-        moments=torch.load(receipt['path'],map_location='cpu',mmap=True,weights_only=True)['state']
-        if not moments or not all(isinstance(k,str) for k in moments):raise ValueError('NICE requires canonical named FSDP2 optimizer state')
+        from .nice_optimizer import verify
+        if not job.get('warmup_data_sha256') or not job.get('warmup_config_hash'):raise ValueError('Missing expected warmup data/config identity')
+        moments=verify(receipt,job['model_hash'],parameters=parameters,data_sha256=job['warmup_data_sha256'],config_hash=job['warmup_config_hash'])
     results=[];started=time.monotonic()
     event(output,'worker_session_start',mode=job['mode'],model_load_seconds=started-stage_started)
     if job['mode']=='gradient':

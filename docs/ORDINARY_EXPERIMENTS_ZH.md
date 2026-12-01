@@ -87,3 +87,10 @@ TACO test 的 1,000 题从实验二起用于开发，不再同时充当最终 be
 
 
 2026-11-25 baseline范围收缩：不再安排Random-dynamic、Fixed-policy-refresh、Frozen-controller及Full/Random重跑。Full/Random只引用EXP001已验证结果；未覆盖模型不虚填结果。Ours的V0/V1/V3独立保留，仅Qwen3.5-9B×coding；这三种消融不等同于被移除的baseline控制组。UDS仍是独立在线baseline。
+
+
+## 2026-12-01 新重跑接口补充（旧9B配置保持原义）
+
+Qwen3-4B仅从显式新profile进入，详见HANDOFF_EXP001_QWEN3_4B_ZH.md。pipeline顶层lanes/lane_gpu_counts是执行参数，嵌套server_layout_alternative被拒绝；pipeline-layout.json绑定实际卡组/UUID/批量/端口。新的final_test源必须提供正整数expected_count。Multi-IF缺失或损坏任一轮进入exclusions并受完整题数门禁约束。
+
+NICE nice-named-adam-v1绑定模型identity、warmup数据/配置hash、optimizer文件hash和逐参数shape/dtype/step；worker必须重新核验。nice-phase-cost-v1聚合成功/失败attempt的分配GPU时间；未对账running attempt阻断恢复。cost-summary.json单独汇总warmup、rollout/gradient与各子集最后累计训练成本，complete.json绑定summary checksum；benchmark测评成本另见summary.csv，不把多个累计checkpoint相加。旧完成回执不自动迁移为新格式。

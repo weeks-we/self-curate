@@ -37,6 +37,9 @@ def main(argv=None):
     p=sub.add_parser('sample-math')
     p.add_argument('--raw',required=True);p.add_argument('--output',required=True)
     p.add_argument('--count',type=int,default=50000);p.add_argument('--seed',type=int,default=42)
+    sub.choices['download'].add_argument('--bindings-output')
+    sub.choices['seal'].add_argument('--output')
+    sub.choices['server-bindings'].add_argument('--asset-seal')
     args=parser.parse_args(argv)
     if args.command=='sample-math':
         from .stratified import sample
@@ -60,19 +63,19 @@ def main(argv=None):
         value=read(args.bindings);value['evalplus_root']=str((Path(args.storage)/'evalplus').resolve());write(args.bindings,value)
     elif args.command=='seal':
         from .workstation import seal
-        seal(args.storage,args.lock,args.bindings)
+        seal(args.storage,args.lock,args.bindings,output=args.output)
     elif args.command=='reserve':
         from .workstation import reserve
         reserve(args.pool,args.output,per_skill=args.per_skill)
     elif args.command=='server-bindings':
         from .workstation import bindings
-        bindings(args.lock,args.sources,args.benchmarks,args.storage,args.project,args.run_root,args.grader_image,args.output)
+        bindings(args.lock,args.sources,args.benchmarks,args.storage,args.project,args.run_root,args.grader_image,args.output,asset_seal=args.asset_seal)
     elif args.command=='lock':
         from .sources import resolve
         resolve(read(args.registry),args.output)
     elif args.command=='download':
         from .sources import download
-        download(read(args.lock),args.storage,include_models=args.include_models)
+        download(read(args.lock),args.storage,include_models=args.include_models,bindings_output=args.bindings_output)
     elif args.command=='preview':
         from .sources import preview
         preview(read(args.lock),args.key,args.output,count=args.count)

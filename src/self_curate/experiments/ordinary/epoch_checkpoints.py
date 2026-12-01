@@ -82,7 +82,7 @@ def resumable_checkpoint(output,*,world_size=8):
         step=state['global_step']
         if folder.name!='checkpoint-'+str(step) or cost['global_step']!=step:raise ValueError('Checkpoint accounting identity mismatch')
         optimizer=any(p.name.startswith('optimizer') for p in folder.iterdir())
-        if not optimizer or not (folder/'scheduler.pt').exists() or not all((folder/f'rng_state_{i}.pth').exists() for i in range(world_size)):
+        if not optimizer or not (folder/'scheduler.pt').exists() or not all((folder/('rng_state.pth' if world_size==1 else f'rng_state_{i}.pth')).exists() for i in range(world_size)):
             raise ValueError('Published checkpoint lost optimizer/scheduler/matching-rank RNG state')
         if not has_weights(folder):
             raise ValueError('Published checkpoint adapter is missing')

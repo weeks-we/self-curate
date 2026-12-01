@@ -38,7 +38,7 @@ def generate(tasks_file,output,*,endpoints,model_id,model_hash,protocol,api_key_
         turns=task['turns'] or [{'role':'user','content':task['prompt']}]
         for turn_index,turn in enumerate(turns):
             messages.append(turn)
-            body={'thinking':{'type':'disabled'}} if proxy_test else ({'chat_template_kwargs':{'enable_thinking':False}} if protocol.get('model_family','qwen3_5')=='qwen3_5' else {})
+            body={'thinking':{'type':'disabled'}} if proxy_test else ({'chat_template_kwargs':{'enable_thinking':False}} if protocol.get('model_family','qwen3_5') in ('qwen3_5','qwen3') else {})
             local_prompt_tokens=None
             if tokenizer is not None:
                 tokenized=tokenizer.apply_chat_template(messages,tokenize=True,add_generation_prompt=True,enable_thinking=False)

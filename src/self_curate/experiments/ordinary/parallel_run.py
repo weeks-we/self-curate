@@ -1,9 +1,9 @@
-"""Two disjoint four-GPU lanes, asynchronous CPU grading, atomic shared state."""
+"""Disjoint configurable GPU lanes, asynchronous CPU grading, atomic shared state."""
 import copy
 from concurrent.futures import ThreadPoolExecutor,as_completed
 from threading import RLock,Event
 from pathlib import Path
-from .common import write,sha,event
+from .common import write,sha,event,digest
 
 
 class Pipeline:
@@ -15,16 +15,26 @@ class Pipeline:
         self.lanes=[]
         ids=config['hardware']['gpu_uuids']
         if backend.kind=='real' and (len(ids)!=8 or len(set(ids))!=8):raise ValueError('Pipeline needs eight exclusive authorized GPUs')
-        for i in range(2):
+        widths=spec.get('lane_gpu_counts') or [spec['gpus_per_lane']]*spec['lanes']
+        if len(widths)!=spec['lanes'] or sum(widths)!=config['hardware']['gpu_count']:
+            raise ValueError('Lane GPU partition mismatch')
+        for i in range(spec['lanes']):
             lane=backend.fork_lane(i) if hasattr(backend,'fork_lane') else copy.copy(backend)
             lane.port_base=spec['base_port']+i*spec['port_stride'];lane.cancel_event=self.abort
-            cfg=copy.deepcopy(config);cfg['hardware']['gpu_uuids']=ids[i*4:(i+1)*4]
-            cfg['hardware']['gpu_count']=4;cfg['evaluation']['replicas']=4
+            width=widths[i];offset=sum(widths[:i])
+            cfg=copy.deepcopy(config);cfg['hardware']['gpu_uuids']=ids[offset:offset+width]
+            geometry=cfg['training']
+            if geometry['global_batch_size']%(width*geometry['micro_batch_size']):raise ValueError('Lane cannot preserve global batch')
+            geometry.update(world_size=width,gradient_accumulation_steps=geometry['global_batch_size']//(width*geometry['micro_batch_size']),
+                            fsdp='none' if width==1 else 'native_transformers_fsdp2')
+            cfg['hardware']['gpu_count']=width;cfg['evaluation']['replicas']=width
             self.lanes.append((lane,cfg))
         write(self.output/'pipeline-layout.json',{'synthetic':backend.kind=='mock','lanes':[
             {'lane':i,'gpu_uuids':c['hardware']['gpu_uuids'],'world_size':c['training']['world_size'],
              'global_batch_size':c['training']['global_batch_size'],'base_port':b.port_base} for i,(b,c) in enumerate(self.lanes)],
-            'cpu_grading_workers':spec['cpu_grading_workers'],'assignment':'stable domain/learning-rate group modulo2'})
+            'layout_name':spec.get('layout_name','explicit'),
+            'layout_hash':digest({'widths':widths,'gpu_uuids':ids,'micro_batch_size':config['training']['micro_batch_size'],'global_batch_size':config['training']['global_batch_size'],'base_port':spec['base_port'],'port_stride':spec['port_stride']}),
+            'cpu_grading_workers':spec['cpu_grading_workers'],'assignment':'stable domain/learning-rate group modulo lane count'})
 
     def record(self,key):
         with self.lock:return copy.deepcopy(self.state.get(self.section,{}).get(key,{}))
@@ -87,7 +97,7 @@ class Pipeline:
                 for position,item in enumerate(jobs):
                     group=(item['domain'],item.get('learning_rate')) if isinstance(item,dict) else ('nice',position)
                     if group not in groups:groups.append(group)
-                    if groups.index(group)%2==index:assignments.append(position)
+                    if groups.index(group)%len(self.lanes)==index:assignments.append(position)
                 for position in assignments:
                     if self.abort.is_set():return
                     callback(position,jobs[position],lane,copy.deepcopy(cfg),self)
@@ -95,8 +105,8 @@ class Pipeline:
             finally:
                 if hasattr(lane,'stop'):lane.stop()
         try:
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                futures=[pool.submit(worker,i) for i in range(2)]
+            with ThreadPoolExecutor(max_workers=len(self.lanes)) as pool:
+                futures=[pool.submit(worker,i) for i in range(len(self.lanes))]
                 for f in as_completed(futures):f.result()
             for f in self.futures:
                 try:f.result()
@@ -173,7 +183,7 @@ def ordinary_jobs(value,backend,output,state,state_file,resume):
                      spent_response_tokens=(model.get('uds') or {}).get('global_spent_response_tokens'))
         elif job['method']!='initial' and cfg['runtime'].get('checkpoint_cleanup',{}).get('enabled'):
             if hasattr(lane,'stop'):lane.stop()
-            result=retire(folder,pipe.record(key),lane,expected)
+            result=retire(folder,pipe.record(key),lane,expected,preserve_last=cfg['runtime']['checkpoint_cleanup'].get('preserve_last',False))
             pipe.put(key,'checkpoints_retired',retirement=result)
     from .initial_evaluation import verify_initial
     verify_initial(value,backend,output,state)
@@ -215,6 +225,6 @@ def nice_jobs(plan,base,backend,root,state,state_file,resume):
         pipe.wait_job(key)
         if cfg['runtime'].get('checkpoint_cleanup',{}).get('enabled'):
             if hasattr(lane,'stop'):lane.stop()
-            result=retire(folder,pipe.record(key),lane,expected)
+            result=retire(folder,pipe.record(key),lane,expected,preserve_last=cfg['runtime']['checkpoint_cleanup'].get('preserve_last',False))
             pipe.put(key,'checkpoints_retired',retirement=result)
     Pipeline(backend,base,root,state,state_file,'branches').run(jobs,run)

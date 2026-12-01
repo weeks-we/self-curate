@@ -20,15 +20,15 @@ def ordinary(cfg):
         integer(t[key],'training.'+key)
     if t['method']=='full' and t.get('epochs_by_method')!={'full':1,'random05':3,'random10':2,'random20':2,'random30':2}:raise ValueError('EXP001 per-method epochs changed')
     integer(t['dataloader_num_workers'],'dataloader workers',0)
-    if t['world_size'] not in (4,8) or h['gpu_count']!=8:raise ValueError('Host needs eight GPUs; training groups support four/eight')
+    if t['world_size'] not in (1,2,4,8) or h['gpu_count']!=8:raise ValueError('Host needs eight GPUs; training groups support one/two/four/eight')
     ids=h['gpu_uuids']
     if cfg['approved'] and (len(ids)!=8 or len(set(ids))!=8 or not all(isinstance(v,str) and v.startswith('GPU-') for v in ids)):
         raise ValueError('Approved real config needs eight distinct GPU UUIDs')
     runtime=cfg['runtime']
     if runtime['execution']!='server' or runtime['offline'] is not True or runtime['automatic_parameter_changes'] is not False or runtime['require_server_smoke'] is not True:
         raise ValueError('Server/offline/frozen-parameter/preflight settings are required')
-    if t['method']!='full' or t['fsdp']!='native_transformers_fsdp2' or t['bf16'] is not True:
-        raise ValueError('EXP001 supports full SFT with native FSDP2')
+    if t['method']!='full' or t['fsdp']!=('none' if t['world_size']==1 else 'native_transformers_fsdp2') or t['bf16'] is not True:
+        raise ValueError('Full SFT requires no FSDP for one GPU and native FSDP2 for multiple GPUs')
     if t.get('master_parameter_dtype')!='float32' or t.get('forward_dtype')!='bfloat16':raise ValueError('Full SFT requires FP32 masters/BF16 forward')
     if t['packing'] is not False or t['length_grouping'] is not True:
         raise ValueError('Packing/ungrouped sampling are not implemented in this experiment')
@@ -71,19 +71,27 @@ def ordinary(cfg):
     if not pipeline.get('enabled') and t['world_size']!=8:
         raise ValueError('Four-GPU training requires the explicit two-lane scheduler')
     if pipeline.get('enabled'):
-        if pipeline['lanes']!=2 or pipeline['gpus_per_lane']!=4 or t['world_size']!=4:
-            raise ValueError('EXP001 pipeline uses two four-GPU groups')
+        if 'server_layout_alternative' in pipeline:raise ValueError('Select a layout explicitly using top-level lanes/lane_gpu_counts before freezing')
+        widths=pipeline.get('lane_gpu_counts')
+        if widths is None:
+            widths=[pipeline['gpus_per_lane']]*pipeline['lanes']
+            if pipeline['gpus_per_lane']!=t['world_size']:raise ValueError('Uniform lane/training geometry mismatch')
+        if len(widths)!=pipeline['lanes'] or any(type(v) is not int or v not in (1,2,4) for v in widths) or sum(widths)!=h['gpu_count']:
+            raise ValueError('Pipeline must partition all host GPUs into disjoint supported groups')
+        if any(t['global_batch_size']%(w*t['micro_batch_size']) for w in widths):
+            raise ValueError('Every lane must preserve integer accumulation and the fixed global batch')
         integer(pipeline['cpu_grading_workers'],'CPU grader workers')
     return cfg
 
 
 def nice(main,cfg):
-    if main.get('model')!='qwen9b' or cfg['model']!='qwen9b' or cfg['domain']!='coding':
-        raise ValueError('NICE is Qwen9B coding only')
+    if main.get('model') not in ('qwen9b','qwen3_4b') or cfg['model']!=main['model'] or cfg['domain']!='coding':
+        raise ValueError('NICE needs the main experiment model and coding domain')
     if cfg['selection']!='bottom_and_top_no_middle' or cfg['learning_rates_from']!='exp001.training.learning_rates':
         raise ValueError('NICE selection/LR source mismatch')
     if cfg['seed']!=main['seed']:raise ValueError('NICE and main sampling seed differ')
     integer(cfg['rollouts_per_task'],'NICE MC samples')
+    if cfg['tasks']!=20 or cfg['rollouts_per_task']!=20:raise ValueError('Formal EXP001 NICE requires 20 tasks x 20 rollouts = 400')
     if type(cfg.get('rollout_count_confirmed')) is not bool:raise ValueError('Explicit rollout confirmation flag required')
     t={**main['training'],**cfg['training_overrides']};s=cfg['score'];r=cfg['rollout'];e=cfg['evaluation'];b=cfg['gradient_smoke']
     if t.get('lora_rank',0)>64 or t['world_size'] not in (4,8) or t['bf16'] is not True or t['packing'] is not False or t['length_grouping'] is not True:
