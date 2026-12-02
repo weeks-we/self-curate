@@ -302,3 +302,55 @@ User authorized direct fixes after the read-only audit. New rerun defaults now e
 ## 2026-12-02 最终checkpoint按两LR择优存档
 
 用户确认普通按同领域/方法最后epoch各benchmark主指标等权宏平均保留一个LR；NICE按最后节点high_mean-low_mean最大保留同LR配对，不含诊断。平分较小LR；阶段完整测完后择优清理，所有结果保留，selection/retirement回执先持久化，恢复不重训。最后15普通+2子集权重，warmup独立。新增checkpoint_selection生产模块，旧配置不启用。Initial仍先完成11项。未运行真实GPU/容器，未提交Git；本地实际检查证据另列。
+
+## 2026-12-02 EXP002 local production interfaces
+
+LESS/NICE feature consumption is now v2-only: the manifest must carry the frozen pool and ordered IDs, complete model/tokenizer/template/mask/reduction/precision/optimizer/projection identity, checkpoint content hashes, feature checksums/shape/dtype, dev task identity, and explicit checkpoint weight rule. Formal NICE additionally requires a non-synthetic passed sign-check receipt plus MC=20; pending receipts remain blocked. AutoSelection API calls reserve and settle against one ledger; missing usage/timeout is unknown and blocks further calls, never zero-cost. Candidate SFT reuses the same keyed directory/checkpoint on resume and requires a real training-cost receipt. V0 is the fixed-program/no-refresh variant of the V1 loop; V1 has an `exp002` bundle entry; V3 is an orchestration contract over the existing inner search/outer training adapters with exact best BatchManifest and explicit acceptance. Local CPU/mock evidence only; real API/model/GPU/container acceptance remains server work.
+
+
+## 2026-12-02 EXP002 API and V3 production decisions
+
+API user input is limited to `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`. AutoSelection defaults to the official OpenAI endpoint and exact `gpt-4o-mini-2024-07-18`; its $10/two-million-input/two-hundred-thousand-output/300-call cap is a project protection cap, not a paper parameter. Claude defaults to exact `claude-sonnet-4-5-20250929`; its $20/one-million-input/one-hundred-thousand-output/50-turn/100-read cap is a project choice, not an original-paper setting. Endpoint/model overrides are explicit; missing keys or unavailable exact models are hard refusals. Cache usage is billed separately and missing usage is unknown, never zero.
+
+Warmup metadata is the producer's checkpoint/LR receipt; collectors do not accept a manually invented equal-weight list. NICE formal selection requires a receipt produced by recomputing gradients, not a user-written `passed` string; the consumer checks features identity, checkpoint hashes, per-checkpoint task files, numeric errors, sign convention and implementation hash. Synthetic receipts remain rejected.
+
+V3 is assembled in source from the existing Lopt/InnerSearch/BackendTrainer/acceptance paths and persists attempts; resume reuses completed attempts and runs only missing ones. The local tiny bundle is explicitly synthetic. Real Lopt clients, validators, GPU training and real model assets remain server work.
+
+## 2026-12-02 Coding baseline short-test scope
+
+User requested selection-only Length/Superfiltering/LESS/NICE, continuous UDS two epochs, two complete AutoSelection candidate evaluations, and bounded Claude selection; no final subset SFT or full EXP001. Added docs/BASELINE_SHORT_TEST_ZH.md and a non-launching preparation entry. Qwen3-4B and pinned local GPT-2 supplement verified existing coding assets. Shared LESS/NICE LoRA warmup is an explicitly common protocol: four real epoch checkpoints, observed LR averages, checkpoint hashes; dev gradients remain method-specific. NICE MC20 is unchanged; generation concurrency defaults to one, uses the target chat template, and retains sampled termination IDs. UDS selected batch and AutoSelection ordinary batch have separate resolved profiles. All short-test checkpoints remain on the executing site. Full/Random reuse is outside this task.
+
+Warmup checkpoint collection reloads the base per adapter; method/cache identities cannot be inferred from a checkpoint name. AutoSelection producer feature wrappers are unpacked with pool and value checksums; the previous key-only features_id is stale. Candidate ordinary configuration is distinct from baseline configuration. Claude zero-evaluation mode uses a bounded file workspace, not an unconnected sample/evaluation broker. Local checks do not assert GPU/API or full paper reproduction.
+
+
+## 2026-12-02 AutoSelection evaluated artifacts and feature identity
+
+The authority for an AutoSelection selection is the persisted evaluated
+materialization, not a re-executed recipe. Materializations bind ordered IDs,
+content checksums, pool fingerprint, recipe identity and selection hash; candidate
+SFT/dev evaluation/search history/final publication all consume it. Finalization
+cannot call the executor, and resume must validate the saved artifact or fail.
+
+The supported AutoSelection feature contract is v2 with native score, MONA
+per-task and SAE sparse-vector structures. The adaptation layer owns the explicit
+upstream metadata paths; AST action-object branching is a declared migration
+approximation, not an upstream-equivalent feature. Formal approved runs require
+the versioned manifest and system-held model/tokenizer/template identities; bare
+dictionaries are test-only.
+
+Feature requirements are checked per current input row. Missing features block
+the operator and are never silently dropped. Short-test preparation verifies the
+Qwen3-4B tokenizer/template identity on every pool row; old/mixed/missing pools
+must be re-tokenized, while original download assets are reusable.
+
+
+2026-12-02: User requested lower baseline API limits. AutoSelection max_cost_usd=1 per search; Claude Code max_cost_usd=hard_budget_usd=5 per selection, in both baseline configs. Token/call limits unchanged. No API calls or existing run-ledger changes. Both configs loaded successfully in local validation.
+
+
+2026-12-02: Claude Code selection now uses the explicit official model ID claude-sonnet-5-5 (Sonnet 5.5), per user request. Standard USD/MTok pricing: input 2, output 10, cache read 0.10, cache write 5m 2.50 / 1h 4 (official Claude pricing). Per-selection cap remains USD 5. No real API invocation; server must verify CLI/model access and record actual model/usage before selection. Existing generated configs/environment overrides require updating.
+
+
+2026-12-02: Added explicit OpenCode Go short-test transport (DeepSeek V4.1 Flash controller; Claude Code / Haiku 5.5). Only OPENCODE_API_KEY is needed for newly generated short-test configs; formal GPT-4o-mini/Sonnet 5.5 configs unchanged. Authenticated model catalog validates availability/prices before inference; missing metadata blocks. Stable session headers, scoped Claude subprocess auth, token/call/USD caps retained. Go cost estimates are not cash-charge evidence. Localhost HTTP and mocked CLI validation only; no external inference or credentials used. See BASELINE_SHORT_TEST_ZH.md.
+
+
+2026-12-02: User-authorized live Go connectivity passed: model catalog and tiny DeepSeek/Haiku requests HTTP 200, both OK; usage reported billing_source=go and cost=0. Evidence: runs/go-connectivity-20261202-112440/results.json. Actual responses required conservative catalog multiplier reservation and nested usage.opencode preservation; adapters corrected. No selection/training or Claude CLI run.

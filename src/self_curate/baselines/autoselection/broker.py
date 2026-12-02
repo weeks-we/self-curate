@@ -10,13 +10,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ..common import sha256_file, write_jsonl
+from ..common import digest, read_json, sha256_file, write_jsonl
 from ..errors import BaselineError, Codes
 from .evaluator_bridge import BrokerEvaluator
 
 
 class OrdinaryCandidateBroker:
-    def __init__(self, *, backend, config, records, dev_evaluator, output, ledger, initial_hash):
+    def __init__(self, *, backend, config, records, dev_evaluator, output, ledger, initial_hash, resume=False):
         self.backend = backend
         self.config = config
         self.records = {row["id"]: row for row in records}
@@ -24,8 +24,9 @@ class OrdinaryCandidateBroker:
         self.output = Path(output)
         self.ledger = ledger
         self.initial_hash = initial_hash
+        self.resume = bool(resume)
         self.calls = 0
-        self.last_train_cost = 0.0
+        self.last_train_cost = None
 
     def verify_initial(self):
         initial = self.backend.initial(self.config)
@@ -35,22 +36,31 @@ class OrdinaryCandidateBroker:
         missing = [sample_id for sample_id in ids if sample_id not in self.records]
         if missing:
             raise BaselineError(Codes.INTEGRITY, "Candidate ID is missing from the pool index", ids=missing[:5])
-        folder = self.output / f"candidate-{index:03d}"
+        folder = self.output / f"candidate-{index}"
         folder.mkdir(parents=True, exist_ok=True)
         data = folder / "selected.jsonl"
         write_jsonl(data, [self.records[sample_id] for sample_id in ids])
         return folder, data
 
-    def train_candidate(self, ids):
+    def train_candidate(self, ids, *, selection_hash=None, artifact=None):
+        ids = list(ids)
+        if artifact is not None:
+            if list(artifact.get("ids") or []) != ids:
+                raise BaselineError(Codes.INTEGRITY, "Candidate training IDs differ from the evaluated materialization")
+            if artifact.get("selection_hash") != selection_hash:
+                raise BaselineError(Codes.INTEGRITY, "Candidate training selection hash differs from the evaluated materialization")
         self.calls += 1
-        folder, data = self._write_candidate(ids, self.calls)
+        key = digest({"ids": ids, "initial": self.initial_hash, "selection_hash": selection_hash,
+                      "materialization_id": None if artifact is None else artifact.get("materialization_id"),
+                      "materialization_sha256": None if artifact is None else artifact.get("file_sha256")})[:20]
+        folder, data = self._write_candidate(ids, key)
         job = {
-            "job_id": f"autoselection-candidate-{self.calls}",
+            "job_id": f"autoselection-candidate-{key}",
             "model": self.config["model"],
             "domain": (self.config.get("domains") or ["coding"])[0],
             "method": "autoselection_k",
             "seed": self.config["seed"],
-            "ids": list(ids),
+            "ids": ids,
             "count": len(ids),
             "data": str(data.resolve()),
             "data_sha256": sha256_file(data),
@@ -61,22 +71,45 @@ class OrdinaryCandidateBroker:
             "supervised_tokens": sum(int(self.records[i].get("supervised_tokens") or self.records[i].get("answer_tokens") or 0) for i in ids),
             "learning_rate": self.config["training"].get("learning_rate"),
             "epochs": self.config["training"]["epochs"],
+            "materialization_id": None if artifact is None else artifact.get("materialization_id"),
+            "materialization_path": None if artifact is None else artifact.get("path"),
+            "materialization_sha256": None if artifact is None else artifact.get("file_sha256"),
+            "selection_hash": selection_hash,
         }
-        trained = self.backend.train(job, self.config, folder, resume=False)
+        request = folder / "candidate-job.json"
+        identity = {"ids": ids, "selection_hash": selection_hash, "job": job,
+                    "materialization_id": None if artifact is None else artifact.get("materialization_id"),
+                    "materialization_sha256": None if artifact is None else artifact.get("file_sha256")}
+        if request.exists():
+            if read_json(request) != identity:
+                raise BaselineError(Codes.STALE_CACHE, "Candidate training inputs changed on resume", candidate=key)
+            if not self.resume:
+                raise BaselineError(Codes.INTEGRITY, "Candidate directory already exists; request explicit resume", candidate=key)
+        else:
+            from ..common import write_json
+            write_json(request, identity)
+        trained = self.backend.train(job, self.config, folder, resume=bool(self.resume and request.exists()))
         checkpoints = trained.get("epoch_checkpoints") or []
         if not checkpoints:
             raise BaselineError(Codes.INTEGRITY, "Candidate SFT returned no checkpoint")
         model = checkpoints[-1].get("model") or {}
-        from ..common import read_json
-        cost_path = Path(model.get("adapter") or model.get("base_path") or "") / "training-cost.json"
-        if cost_path.exists():
-            self.last_train_cost = float(read_json(cost_path).get("gpu_hours") or 0.0)
+        model_path = model.get("adapter") or model.get("base_path")
+        cost_path = Path(model_path or "") / "training-cost.json"
+        if not cost_path.is_file():
+            raise BaselineError(Codes.BLOCKED_RESOURCE, "Candidate SFT lacks a training-cost receipt; refusing to record zero", candidate=key)
+        payload = read_json(cost_path)
+        if payload.get("gpu_hours") is None:
+            raise BaselineError(Codes.INVALID_SCORE, "Candidate training cost has no gpu_hours", candidate=key)
+        self.last_train_cost = float(payload["gpu_hours"])
         model_ref = model.get("identity") or checkpoints[-1].get("path")
         if not model_ref:
             raise BaselineError(Codes.INTEGRITY, "Candidate SFT checkpoint lacks identity")
         trained_model = dict(model)
         trained_model.setdefault("identity", str(model_ref))
-        trained_model.setdefault("adapter", trained_model.get("adapter") or str(model_ref))
+        # Full-SFT stages have adapter=None; identity is never a loadable adapter path.
+        trained_model.setdefault("adapter", None)
+        trained_model["training_cost"] = payload
+        trained_model["candidate_key"] = key
         return trained_model
 
     def evaluate_dev(self, model_ref):
@@ -88,7 +121,7 @@ class OrdinaryCandidateBroker:
         return metrics
 
 
-def build_evaluator(*, config, pool, ledger, backend, dev_evaluator, output, initial_hash):
+def build_evaluator(*, config, pool, ledger, backend, dev_evaluator, output, initial_hash, resume=False, ordinary_config=None):
     records = []
     for line in (Path(pool.root) / "pool.jsonl").read_text(encoding="utf-8").splitlines():
         if line.strip():
@@ -97,12 +130,13 @@ def build_evaluator(*, config, pool, ledger, backend, dev_evaluator, output, ini
             records.append(json.loads(line))
     broker = OrdinaryCandidateBroker(
         backend=backend,
-        config=config,
+        config=ordinary_config if ordinary_config is not None else config,
         records=records,
         dev_evaluator=dev_evaluator,
         output=Path(output) / "candidates",
         ledger=ledger,
         initial_hash=initial_hash,
+        resume=resume,
     )
     return BrokerEvaluator(
         config=config,

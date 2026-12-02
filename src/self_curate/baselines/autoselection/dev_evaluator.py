@@ -11,7 +11,7 @@ import json
 import re
 from pathlib import Path
 
-from ..common import read_json
+from ..common import read_json, digest
 from ..errors import BaselineError, Codes
 
 METRIC_KEYS = ("score", "accuracy", "pass@1", "pass_at_1", "selection_dev")
@@ -112,7 +112,7 @@ class FrozenDevEvaluator:
             self.config,
             model,
             self.benchmark,
-            self.output,
+            self.output / digest(model),
             resume=False,
         )
         payload = read_json(result["path"])
@@ -127,11 +127,32 @@ class FrozenDevEvaluator:
                 benchmark=self.benchmark,
                 keys=sorted(payload),
             )
+        if not isinstance(model, dict):
+            raise BaselineError(Codes.INTEGRITY, "Development evaluator needs the candidate model reference")
+        train_cost = (model.get("training_cost") or {}).get("gpu_hours")
+        if train_cost is None:
+            raise BaselineError(Codes.BLOCKED_RESOURCE, "Candidate training cost evidence is missing; refusing zero")
+        cost_path = result.get("cost_path")
+        if not cost_path or not Path(cost_path).is_file():
+            raise BaselineError(Codes.BLOCKED_RESOURCE, "Development evaluation cost receipt is missing; refusing zero")
+        eval_cost = read_json(cost_path)
+        eval_basis = "receipt_gpu_hours"
+        eval_gpu_hours = eval_cost.get("gpu_hours")
+        if eval_gpu_hours is None:
+            wall = eval_cost.get("generation_wall_seconds")
+            replicas = int((self.config.get("evaluation") or {}).get("replicas") or 0)
+            if not isinstance(wall, (int, float)) or replicas < 1:
+                raise BaselineError(Codes.BLOCKED_RESOURCE, "Development evaluation cost has no usable GPU-hour basis")
+            eval_gpu_hours = float(wall) * replicas / 3600.0
+            eval_basis = "generation_wall_seconds_times_replicas"
         return {
             "selection_dev": float(value),
             "task_scores": {self.benchmark: float(value)},
-            "train_cost_gpu_hours": 0.0,
-            "eval_cost_gpu_hours": 0.0,
-            "evaluation_cost": result.get("cost_path"),
+            "train_cost_gpu_hours": float(train_cost),
+            "eval_cost_gpu_hours": float(eval_gpu_hours),
+            "train_cost_basis": "candidate_checkpoint_training-cost",
+            "eval_cost_basis": eval_basis,
+            "evaluation_cost": str(Path(cost_path).resolve()),
+            "evaluation_cost_sha256": __import__("hashlib").sha256(Path(cost_path).read_bytes()).hexdigest(),
             "model_identity": model.get("identity") if isinstance(model, dict) else str(model),
         }

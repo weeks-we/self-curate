@@ -33,3 +33,18 @@
 2026-11-27：三官方 agent 假 HTTP、MONA synthetic 成功路径、全树源码锁、V1 状态表完成；真实 API/SAE/GPU 未运行。见 runs/exp002-final-checks.md。
 
 2026-11-27：冻结池→M1/MetricView、信号版本 fixture、refresh 不限制候选、cost 回执恢复、dev/final task 身份校验完成；11 项检查真实退出码 0。
+
+## Coding baseline 短测（2026-12-02）
+
+单独执行说明：[baseline短测](BASELINE_SHORT_TEST_ZH.md)。只做所列选择、UDS两epoch、AutoSelection两次候选评价和Claude有界小池选择；不启动本页的完整EXP001/EXP002。复用核验后的Coding资产，补充Qwen3-4B/GPT-2；全部短测checkpoint保留。真实服务器验收结果以独立短测回执为准。
+
+
+## 2026-12-02 baseline short-test identity handoff
+
+Before preparing a short-test bundle on the executing site: verify the model
+assets and trusted preparation receipt, rebuild the tokenized pool with the exact
+Qwen3-4B tokenizer/template (the old 9B pool is rejected), then run
+`prepare_short_test.py`. Every pool row must carry the same
+`tokenizer_hash/template_hash`; missing or mixed identities block. AutoSelection
+formal runs require the v2 feature manifest and the evaluated materialization
+artifact; bare feature dicts and recipe re-execution are not accepted.

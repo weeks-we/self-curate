@@ -55,6 +55,20 @@ def render_task(
         raise ValueError("k must be a positive integer")
     if max_cost_usd is None or float(max_cost_usd) <= 0:
         raise ValueError("max_cost_usd is a required hard budget")
+    if int(max_evaluations) == 0:
+        return (
+            f"Select exactly {k} unique sample_id values from the {pool_rows} {domain} training rows.\n"
+            "This is one model-independent selection, with no training or development feedback.\n"
+            "Read data/pool_index.jsonl and manifests/pool.json using the CLI file tools; "
+            "the bounded index contains the supplied prompts and answers. "
+            "No describe_pool/read_samples/evaluate_recipe broker is connected in this mode.\n"
+            "Do not rewrite, annotate, generate or add samples. Do not access paths outside this workspace. "
+            "Do not launch training, evaluation, downloads, external searches or subagents.\n"
+            f"Use at most {max_reads} sample inspections and {max_cost_usd} USD; stop after this selection.\n"
+            f'Write {output_file} as JSON with keys ids (unique strings), recipe, explanation. '
+            "Check count and membership against the index. Do not claim any measured quality improvement.\n"
+            + extra
+        )
     text = TASK_TEMPLATE.format(
         domain=domain,
         student_id=student_id,

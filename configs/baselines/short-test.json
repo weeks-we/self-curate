@@ -1,0 +1,58 @@
+{
+  "schema": "baseline-short-test-v1",
+  "name": "baseline短测",
+  "domain": "coding",
+  "seed": 42,
+  "model": {
+    "key": "qwen3_4b",
+    "repo": "Qwen/Qwen3-4B",
+    "revision": "1cfa9a7208912126459214e8b04321603b3df60c"
+  },
+  "proxy": {
+    "repo": "openai-community/gpt2",
+    "revision": "6c0e6080953db56375760c0471a8c5f2929baf11"
+  },
+  "selection_ratio": 0.05,
+  "dev_tasks": 20,
+  "claude_pool_rows": 200,
+  "shared_warmup": {
+    "fraction": 0.05,
+    "epochs": 4,
+    "checkpoints": 4,
+    "learning_rate": 5e-06,
+    "lora_r": 128,
+    "lora_alpha": 512,
+    "max_length": 8192,
+    "micro_batch": 1,
+    "accumulation": 8,
+    "device_count": 1
+  },
+  "uds": {
+    "epochs": 2,
+    "world_size": 4,
+    "candidate_micro_batch": 2,
+    "selected_per_microbatch": 1,
+    "gradient_accumulation_steps": 8,
+    "global_batch_size": 32,
+    "response_token_budget": null
+  },
+  "autoselection": {
+    "max_evaluations": 2,
+    "n_lhs_seeds": 1,
+    "stagnation_patience": 4,
+    "candidate_epochs": 1,
+    "selection_ratio": 0.05,
+    "final_sft": false
+  },
+  "selection_only": [
+    "length",
+    "superfiltering",
+    "less",
+    "nice",
+    "claude_code_fixed_pool"
+  ],
+  "final_benchmarks": [],
+  "retain_checkpoints": true,
+  "benchmark_policy": "held-out TACO train dev only; no final benchmarks or full EXP001",
+  "scope": "engineering short test; not the formal EXP002 protocol or paper reproduction"
+}

@@ -33,6 +33,7 @@ STAGES = (
     "dev_evaluation",
     "final_retrain",
     "final_test",
+    "agent_api",
 )
 TOKEN_FIELDS = ("input_tokens", "response_tokens", "scored_tokens", "api_input_tokens", "api_output_tokens")
 COUNT_FIELDS = (

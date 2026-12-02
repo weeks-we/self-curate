@@ -91,6 +91,7 @@ def nice(main,cfg):
         raise ValueError('NICE selection/LR source mismatch')
     if cfg['seed']!=main['seed']:raise ValueError('NICE and main sampling seed differ')
     integer(cfg['rollouts_per_task'],'NICE MC samples')
+    if cfg['rollouts_per_task']!=20:raise ValueError('EXP002 NICE requires exactly 20 rollouts per task')
     if cfg['tasks']!=20 or cfg['rollouts_per_task']!=20:raise ValueError('Formal EXP001 NICE requires 20 tasks x 20 rollouts = 400')
     if type(cfg.get('rollout_count_confirmed')) is not bool:raise ValueError('Explicit rollout confirmation flag required')
     t={**main['training'],**cfg['training_overrides']};s=cfg['score'];r=cfg['rollout'];e=cfg['evaluation'];b=cfg['gradient_smoke']

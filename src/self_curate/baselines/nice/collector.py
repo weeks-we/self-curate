@@ -11,7 +11,10 @@ official TACO/math/IF executors, while CPU tests use fakes.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from ..errors import BaselineError, Codes
+from ..less.collector import checkpoint_digest
 from .reward_gradient import kept_weights, reward_diagnostics
 
 
@@ -57,7 +60,9 @@ def collect_target_features(
 
     outputs = {}
     for checkpoint in checkpoints:
-        name = str(checkpoint)
+        checkpoint_path = Path(checkpoint)
+        name = checkpoint_path.name if checkpoint_path.exists() else str(checkpoint)
+        checkpoint_hash = checkpoint_digest(checkpoint)
         model = model_for(checkpoint)
         parameters = parameters_for(checkpoint)
         by_group = {}
@@ -138,12 +143,12 @@ def collect_target_features(
                     reward_nonzero=reward_diagnostics(rewards)["nonzero"],
                 )
         for group, rows in sorted(by_group.items()):
-            key = cache.key(role="dev", checkpoint=name, extra={"group": group})
+            key = cache.key(role="dev", checkpoint=name, extra={"group": group, "checkpoint_hash": checkpoint_hash})
             cache.write(
                 key,
                 ids=[sample_id for sample_id, _ in rows],
                 matrix=np.stack([vector for _, vector in rows]),
-                meta={"checkpoint": name, "group": group, "policy": policy, "do_normalize": do_normalize},
+                meta={"checkpoint": name, "checkpoint_hash": checkpoint_hash, "group": group, "policy": policy, "do_normalize": do_normalize},
             )
             outputs.setdefault(name, {})[group] = key
     return outputs

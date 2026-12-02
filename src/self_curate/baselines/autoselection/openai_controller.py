@@ -17,19 +17,20 @@ from ..errors import BaselineError, Codes
 def build_controller(
     model_id,
     *,
+    base_url=None,
     base_url_env="OPENAI_BASE_URL",
     api_key_env="OPENAI_API_KEY",
     temperature=0.2,
     timeout=120,
 ):
     def complete(system, user):
-        base_url = os.environ.get(base_url_env)
+        endpoint = base_url or os.environ.get(base_url_env) or "https://api.openai.com/v1"
         api_key = os.environ.get(api_key_env)
-        if not base_url or not api_key:
+        if not api_key:
             raise BaselineError(
                 Codes.BLOCKED_RESOURCE,
-                "Controller endpoint/key are not configured; real AutoSelection cannot run",
-                missing=[name for name in (base_url_env, api_key_env) if not os.environ.get(name)],
+                "Controller API key is not configured; real AutoSelection cannot run",
+                missing=[api_key_env],
             )
         payload = {
             "model": model_id,
@@ -41,7 +42,7 @@ def build_controller(
             "response_format": {"type": "json_object"},
         }
         request = urllib.request.Request(
-            base_url.rstrip("/") + "/chat/completions",
+            endpoint.rstrip("/") + "/chat/completions",
             data=json.dumps(payload).encode("utf-8"),
             headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
             method="POST",

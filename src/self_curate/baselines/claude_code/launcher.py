@@ -92,6 +92,8 @@ class ClaudeCodeAgent:
         extra_args=(),
         forbidden_paths=(),
         env_keys=("ANTHROPIC_API_KEY",),
+        process_env=None,
+        provider="anthropic",
         ledger=None,
         max_searches=1,
         max_input_tokens=None,
@@ -107,6 +109,8 @@ class ClaudeCodeAgent:
         self.extra_args = tuple(extra_args)
         self.forbidden_paths = tuple(forbidden_paths)
         self.env_keys = tuple(env_keys)
+        self.process_env = process_env
+        self.provider = provider
         self.ledger = ledger
         self.max_searches = int(max_searches)
         self.max_input_tokens = max_input_tokens
@@ -191,6 +195,9 @@ class ClaudeCodeAgent:
         record = {
             "cli": cli,
             "model_id": self.model_id,
+            "provider": self.provider,
+            "cash_charge_usd": None,
+            "cost_basis": "CLI estimate, not Go subscription/cash receipt" if self.provider == "opencode_go" else "CLI reported cost",
             "command_sha256": digest(command[1:]),
             "task_sha256": digest(task_text),
             "started_unix": int(started),
@@ -204,6 +211,7 @@ class ClaudeCodeAgent:
                 capture_output=True,
                 text=True,
                 timeout=self.timeout_seconds,
+                env=self.process_env,
             )
         except subprocess.TimeoutExpired as exc:
             record.update({"status": "timeout", "timeout_seconds": self.timeout_seconds})

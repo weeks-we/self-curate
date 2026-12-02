@@ -453,3 +453,85 @@ Final audit-fix CPU evidence (2026-12-01): `runs/qwen3-rerun-review/final-audit-
 
 
 2026-12-02择优存档最终验收：`runs/qwen3-rerun-review/final-audit-20261202-051229/results.json` 八个统一检查全部exit0，另 `checkpoint-selection.log` 数值/实际CPU临时文件清理检查exit0。验证普通宏平均胜者、NICE差最大同LR配对、诊断排除、删除授权后中断恢复、不重复清理及缺评测拒绝；普通30分支/60节点/231组与NICE4分支/12节点/48组mock及恢复通过，旧ordinary smoke50项通过。全部本地CPU/mock，不是GPU验收。
+
+## 2026-12-02 EXP002 local production closure
+
+Added a strict v2 LESS/NICE feature-manifest consumer (pool/ordered IDs, full identity, checkpoint content hashes, tensor checksums/shape/dtype, dev task identity, weights/rule and NICE sign receipt gates); collector-side manifest writing; AutoSelection API reservation/settlement with fake-HTTP success/overlimit/missing-usage/timeout checks; candidate-broker M0/order/cost/resume checks; V0 no-refresh mode; V1 `exp002` bundle entry; and a V3 orchestration contract (3x5 inner attempts, exact best BatchManifest, explicit acceptance). Local evidence: `runs/exp002-closure-final/results.json` (all listed checks exit0), `runs/run_final_checks.py` 29 checks exit0, ordinary smoke 50 checks exit0 with the isolated CPU deps, `compileall`/`git diff --check`/legacy config diff exit0. All are CPU/mock/fake-HTTP; no real model, GPU, container or paid API was run. EXP001 configs/runs were not changed.
+
+
+## 2026-12-02 EXP002 local production closure (round 2)
+
+API configuration is now user-key-only: `.env.example` contains `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`; endpoint/model/price/protection caps are project config values. `api-preflight` loads `.env` without printing values and validates model/endpoint/limits. AutoSelection uses the official OpenAI endpoint and exact `gpt-4o-mini-2024-07-18` with upstream `MAX_EVALUATIONS=15`, `N_LHS_SEEDS=3`, `STAGNATION_PATIENCE=4`; all Action/Feedback/Selection calls reserve/settle through one ledger with cache usage, unknown/timeout and overlimit gates. Claude uses exact `claude-sonnet-4-5-20250929`, one selection per dataset, $20/50-turn/100-read/$1M-input/$100k-output caps, and Anthropic API billing. Prices and verification dates are recorded in the config.
+
+Warmup now writes `warmup-complete.json` with the checkpoint list, steps and interval average learning rates; LESS collector/CLI reads them automatically and refuses a missing/mismatched list. NICE collector writes per-checkpoint development task files and can run the real sign check in the same command. `nice/sign_check.py` recomputes reward x sequence-SUM-NLL gradients for every checkpoint/task, verifies different lengths, row-L2 normalization, multi-checkpoint aggregation, numeric equality and the opposite +log-p sign convention, then writes a non-circular receipt bound to features identity, checkpoint hashes, implementation hash and per-checkpoint task files. The consumer revalidates all of those bindings; synthetic receipts are rejected.
+
+EXP002 bundle entry now actually executes V0/V1 with a local tiny CPU model (`execution=local_tiny`): checkpoint registration in the model store, three rounds, model continuation, refresh, V0 no-refresh, cost receipts and resume were exercised. V3 also has a production assembly in source: Lopt proposal (`propose_program`), `InnerSearch`, `BackendTrainer`, and deterministic acceptance, with saved attempt reuse on resume. Evidence: `runs/exp002-closure-final/results.json` all exit0 including final regressions, both bundle checks, NICE sign check, warmup metadata, API preflight and ordinary smoke 50/50. All evidence is CPU/mock/fake-HTTP; no real weights, GPU, Claude CLI, container or paid API was used.
+
+## 2026-12-02 baseline short-test delivery
+
+Added configs/baselines/short-test.json, scripts/baselines/prepare_short_test.py and docs/BASELINE_SHORT_TEST_ZH.md. Scope is coding-only Qwen3-4B selection/online/search engineering acceptance; no full EXP001 launch. Fixed native epoch warmup saves and optimizer LR trace, per-checkpoint fresh base loading, warmup content verification, optional epoch-based UDS budget gate, AutoSelection feature wrapper/value identity and baseline-to-ordinary broker configuration, per-candidate dev output separation and generation-only cost estimate basis, static selection pool fingerprint consistency, and file-only Claude prompt. NICE rollout generation uses Qwen-compatible chat formatting, concurrency one and actual sampled tokens including EOS.
+
+Actual checks: retained 29-check CPU runner passed during this turn; new short-test bundle contract and warmup/NICE generation checks passed using explicit synthetic assets/CPU test doubles. No model download, GPU/container training or external API call executed locally. Final short-test verification receipts live under ignored runs/. Real assets, tokenizer/EOT, ServerBackend/FSDP2, checker isolation, official complete SAE/MONA features, API credentials/availability remain site acceptance tasks. No Git stage/commit/push/merge performed.
+
+Short-test follow-up acceptance: six targeted checks returned 0 (bundle preparation, warmup/NICE generation, full-SFT candidate adapter=None, warmup metadata, feature identity, NICE feature chain); receipts in runs/baseline-short-verification-20261202-172635/. The bundle check also emitted a real CPU UDS make-plan with exactly Initial+one two-epoch coding job. Ordinary smoke was rerun at runs/baseline-short-ordinary-smoke-20261202.log and exited 1 because smolagents is absent; it is blocked, not passed. No GPU/API claim follows from these checks.
+
+
+## 2026-12-02 baseline review fixes (five local gaps)
+
+AutoSelection now persists each evaluated candidate as an immutable
+`materialization-*.jsonl` plus `.manifest.json` with ordered IDs, per-row content
+checksums, pool fingerprint, recipe identity and selection hash. Candidate SFT,
+dev evaluation, search log and final selection consume that exact artifact; final
+publication no longer calls `executor.run`, and evaluation is closed before
+finalization. Resume validates the saved artifact; missing/tampered artifacts are
+refused, not resampled. Tests cover an actual random upstream `truncate_samples`
+recipe, broker/evaluator/final ID equality, resume without extra evaluation and
+tamper rejection.
+
+AutoSelection features are now `autoselection-features-v2`: scalar scores, MONA
+per-task dictionaries and SAE sparse vectors retain their native structures, and
+the adaptation layer maps them to the upstream paths (`metadata.extra.ifd.score`,
+`varentropy.score`, `ngram_entropy.score`, `action_object.score`, MONA/SAE).
+Action-object remains an explicitly labelled AST migration approximation. The
+formal CLI requires this manifest and validates pool, checksums, finite values,
+IDs and model/tokenizer/template/algorithm identities; a bare feature dict is
+restricted to the unapproved test path.
+
+Feature gates now check every current input row before each operator, not `any`.
+Partial/missing features report operator, feature, count and bounded examples;
+prior steps may legally remove rows before a later operator. Exact-K feasibility
+is checked before evaluation/training.
+
+`prepare_short_test.py` now derives the expected Qwen3-4B tokenizer/template
+identity from the model asset and optional trusted preparation receipt, then
+checks every frozen row. Old 9B, different template, mixed or missing identities
+are rejected with a rebuild instruction; source TACO assets and the original pool
+are not modified. The short-test docs include the new receipt/identity command.
+
+Evidence: `runs/autoselection-review.log` (materialization/features/gates/manifest),
+`runs/short-tokenizer-check.log`, `runs/review-final-checks.log` (30/30 exit0),
+`runs/review-verify-short.log` (8/8 exit0), `runs/review-smoke-isolated.log`
+(50/50 exit0) and `runs/review-smoke-base.log` (exit1, smolagents missing).
+All local evidence is CPU/mock/synthetic; no real GPU/API/model/download.
+
+
+Final review acceptance (2026-12-02): `runs/review-final-checks2.log` 30/30 exit0;
+`runs/review-verify-short2.log` 8/8 exit0; `runs/autoselection-review.log` exit0;
+`runs/short-tokenizer-check.log` exit0; `runs/review-smoke-isolated.log` 50/50 exit0;
+`runs/review-smoke-base.log` remains exit1 with `ModuleNotFoundError: smolagents`
+in the base interpreter (isolated CPU deps were not installed into it). No real
+GPU/API/model/container acceptance claimed.
+
+Final receipt refresh: runs/review-final-checks3.log (30/30 exit0), runs/review-verify-short3.log (8/8 exit0), runs/baseline-short-verification-20261202-184335/results.json, runs/autoselection-review.log, runs/short-tokenizer-check.log. Base interpreter smoke remains blocked by missing smolagents; isolated runs/qwen3-rerun-review/cpu-deps smoke passed 50/50.
+
+
+2026-12-02: User requested lower baseline API limits. AutoSelection max_cost_usd=1 per search; Claude Code max_cost_usd=hard_budget_usd=5 per selection, in both baseline configs. Token/call limits unchanged. No API calls or existing run-ledger changes. Both configs loaded successfully in local validation.
+
+
+2026-12-02: Claude Code selection now uses the explicit official model ID claude-sonnet-5-5 (Sonnet 5.5), per user request. Standard USD/MTok pricing: input 2, output 10, cache read 0.10, cache write 5m 2.50 / 1h 4 (official Claude pricing). Per-selection cap remains USD 5. No real API invocation; server must verify CLI/model access and record actual model/usage before selection. Existing generated configs/environment overrides require updating.
+
+
+2026-12-02: Added explicit OpenCode Go short-test transport (DeepSeek V4.1 Flash controller; Claude Code / Haiku 5.5). Only OPENCODE_API_KEY is needed for newly generated short-test configs; formal GPT-4o-mini/Sonnet 5.5 configs unchanged. Authenticated model catalog validates availability/prices before inference; missing metadata blocks. Stable session headers, scoped Claude subprocess auth, token/call/USD caps retained. Go cost estimates are not cash-charge evidence. Localhost HTTP and mocked CLI validation only; no external inference or credentials used. See BASELINE_SHORT_TEST_ZH.md.
+
+
+2026-12-02: User-authorized live Go connectivity passed: model catalog and tiny DeepSeek/Haiku requests HTTP 200, both OK; usage reported billing_source=go and cost=0. Evidence: runs/go-connectivity-20261202-112440/results.json. Actual responses required conservative catalog multiplier reservation and nested usage.opencode preservation; adapters corrected. No selection/training or Claude CLI run.

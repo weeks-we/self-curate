@@ -93,39 +93,59 @@ def _load_features(path, pool):
     return features
 
 
-def _load_feature_manifest(path, pool):
-    manifest = read_json(path)
-    training, dev = {}, {}
-    for checkpoint, file in (manifest.get("training") or {}).items():
-        training[checkpoint] = np.load(file)
-    for checkpoint, groups in (manifest.get("dev") or {}).items():
-        dev[checkpoint] = {group: np.load(file) for group, file in groups.items()}
-    expected = len(pool.ids)
-    for checkpoint, matrix in training.items():
-        if matrix.shape[0] != expected:
-            raise BaselineError(
-                Codes.STALE_CACHE,
-                "Cached training features are not aligned to this pool",
-                checkpoint=checkpoint,
-                rows=int(matrix.shape[0]),
-                pool=expected,
-            )
-    return {
-        "training": training,
-        "dev": dev,
-        "checkpoints": manifest.get("checkpoints") or sorted(training),
-        "weights": manifest.get("weights"),
-        "average_learning_rates": manifest.get("average_learning_rates"),
-        "weight_rule": manifest.get("weight_rule") or ("explicit" if manifest.get("weights") else "epoch_average_lr"),
-        "gradient_type": manifest.get("gradient_type") or "adam",
-        "normalization": manifest.get("normalization") or "normalized",
-        "meta": manifest.get("meta") or {},
-        "reward_diagnostics": manifest.get("reward_diagnostics"),
-        "policy_variant": manifest.get("policy_variant") or "vanilla",
-        "do_normalize": manifest.get("do_normalize", False),
-        "mc_samples": manifest.get("mc_samples"),
-        "sign_check": manifest.get("sign_check"),
+def _load_feature_manifest(path, pool, *, method, config, expected_model_hash=None):
+    from . import feature_manifest
+
+    pool_tokenizer = pool.manifest.get("tokenizer_hash")
+    expected = {
+        "method": method,
+        "pool_fingerprint": pool.fingerprint(),
     }
+    first = pool.example(pool.ids[0])
+    if isinstance(pool_tokenizer, str):
+        expected["tokenizer_hash"] = pool_tokenizer
+    elif isinstance(first.tokenizer_hash, str):
+        expected["tokenizer_hash"] = first.tokenizer_hash
+    if isinstance(first.length_tokenization, dict) and isinstance(first.length_tokenization.get("template_hash"), str):
+        expected["template_hash"] = first.length_tokenization["template_hash"]
+    if (config.get("approvals") or {}).get("approved") and ("tokenizer_hash" not in expected or "template_hash" not in expected):
+        raise BaselineError(
+            Codes.BLOCKED_RESOURCE,
+            "Approved feature selection needs system-held tokenizer/template identities from the frozen pool",
+        )
+    block = (config.get("methods") or {}).get(method) or {}
+    projection = block.get("projection") or {}
+    if projection.get("dimension") is not None or projection.get("seed") is not None:
+        expected["projection"] = {
+            "dimension": projection.get("dimension", block.get("projection_dim")),
+            "seed": projection.get("seed", block.get("projection_seed")),
+        }
+    if config.get("training", {}).get("max_seq_length") is not None:
+        expected["max_length"] = config["training"]["max_seq_length"]
+    expected["feature_dtype"] = "float32"
+    expected["projection_dtype"] = "float32"
+    if method == "less":
+        expected["mask"] = "assistant_only"
+        expected["reduction"] = "token_mean"
+        expected["gradient_type"] = block.get("train_gradient_type", "adam")
+    else:
+        expected["mask"] = "generated_answer_only"
+        expected["reduction"] = "token_sum"
+        expected["gradient_type"] = "policy_reward"
+        expected["mc"] = 20
+        expected["do_normalize"] = bool(block.get("do_normalize", False))
+        expected["policy"] = block.get("policy_variant", "vanilla")
+    primary = config.get("experiment", {}).get("primary_model")
+    model = (config.get("models") or {}).get(primary) or {}
+    expected_hash = expected_model_hash or model.get("model_hash")
+    if expected_hash:
+        expected["model_hash"] = expected_hash
+    elif (config.get("approvals") or {}).get("approved"):
+        raise BaselineError(
+            Codes.BLOCKED_RESOURCE,
+            "Approved feature selection needs the system-held expected model hash",
+        )
+    return feature_manifest.load(path, pool, method=method, expected=expected)
 
 
 # ---------------------------------------------------------------- commands
@@ -268,15 +288,16 @@ def _selector(method, config, pool, args):
                 Codes.BLOCKED_RESOURCE,
                 f"{method} needs cached gradient features (--features-manifest); this CLI does not compute them",
             )
-        payload = _load_feature_manifest(args.features_manifest, pool)
+        payload = _load_feature_manifest(args.features_manifest, pool, method=method, config=config,
+                                         expected_model_hash=getattr(args, "expected_model_hash", None))
         if method == "less":
             return registry.build(
                 "less",
                 training_features=payload["training"],
                 dev_features=payload["dev"],
                 checkpoints=payload["checkpoints"],
-                checkpoint_weights=payload["weights"],
-                average_learning_rates=payload["average_learning_rates"],
+                checkpoint_weights=payload["manifest"].get("weights"),
+                average_learning_rates=payload["manifest"].get("average_learning_rates"),
                 weight_rule=payload["weight_rule"],
                 gradient_type=payload["gradient_type"],
                 feature_normalization=payload["normalization"],
@@ -346,39 +367,119 @@ def guard_formal_autoselection(config, *, deterministic=False, features=None, ev
                 raise BaselineError(Codes.BLOCKED_RESOURCE, "Formal AutoSelection needs non-test agents", agent=name)
 
 
+def cmd_api_preflight(args):
+    """Validate non-secret API configuration; never print or read a secret value."""
+    from . import api_config
+
+    dotenv = api_config.load_dotenv(args.env_file)
+    config = config_module.load(args.config)
+    report = api_config.preflight(config, require_keys=args.require_keys, check_cli=args.check_cli)
+    report["dotenv"] = dotenv
+    report["secrets_printed"] = False
+    _emit(report, as_json=True)
+    return 0 if report["ready"] else 2
+
+
+def _load_autoselection_features(config, pool, *, features_manifest=None, features_path=None):
+    """Load the versioned AutoSelection manifest or the explicit test-only dict."""
+    from .autoselection import features as autoselection_features
+
+    if features_manifest:
+        first = pool.example(pool.ids[0])
+        tokenizer_hash = pool.manifest.get("tokenizer_hash") or getattr(first, "tokenizer_hash", None)
+        template_hash = None
+        if isinstance(first.length_tokenization, dict):
+            template_hash = first.length_tokenization.get("template_hash")
+        primary = config["experiment"].get("primary_model")
+        model_hash = ((config.get("models") or {}).get(primary) or {}).get("model_hash")
+        approved = bool((config.get("approvals") or {}).get("approved"))
+        if approved and not (tokenizer_hash and template_hash):
+            raise BaselineError(
+                Codes.BLOCKED_RESOURCE,
+                "Approved AutoSelection needs system-held tokenizer/template identities",
+            )
+        payload = autoselection_features.load_manifest(
+            features_manifest, pool, formal=approved,
+            expected_model=model_hash, expected_tokenizer=tokenizer_hash,
+            expected_template=template_hash,
+        )
+        if approved:
+            dependent = [name for name, block in payload["features"].items()
+                         if block.get("model_dependent")]
+            if dependent and not model_hash:
+                raise BaselineError(
+                    Codes.BLOCKED_RESOURCE,
+                    "Approved model-dependent features need the system-held model hash",
+                    features=dependent,
+                )
+        return payload
+    if features_path:
+        if (config.get("approvals") or {}).get("approved"):
+            raise BaselineError(
+                Codes.BLOCKED_RESOURCE,
+                "Approved AutoSelection accepts only the versioned feature manifest",
+            )
+        return read_json(features_path)
+    raise BaselineError(
+        Codes.BLOCKED_RESOURCE,
+        "AutoSelection needs --features-manifest; a bare feature dictionary is test-only",
+    )
+
+
 def cmd_autoselection_run(args):
-    """Formal AutoSelection entry: controller adapter + candidate-SFT broker."""
+    """Formal AutoSelection entry: official agents + budget + candidate-SFT broker."""
     import importlib
 
+    from . import api_config
     from .autoselection.controller import ControllerProposer
     from .autoselection.recipe import ENABLED
     from .autoselection.runner import AutoSelectionRunner
-    from .budget import Ledger
 
+    api_config.load_dotenv(args.env_file)
     config = config_module.load(args.config)
     guard_formal_autoselection(config, deterministic=args.allow_deterministic_agents)
     config_module.require_resolved(config, method="autoselection_k")
     if not config["approvals"]["approved"]:
         raise BaselineError(Codes.BLOCKED_RESOURCE, "Formal AutoSelection needs an approved config")
+    if config["approvals"]["approved"] and os.environ.get("SELF_CURATE_OFFLINE_OPENAI") == "1":
+        raise BaselineError(Codes.BLOCKED_RESOURCE, "The offline OpenAI shim is test-only and cannot enter the formal AutoSelection entry")
     pool = PoolView.load(args.pool)
-    features = read_json(args.features)
+    features = _load_autoselection_features(
+        config, pool, features_manifest=args.features_manifest, features_path=args.features,
+    )
     guard_formal_autoselection(config, features=features)
     if not isinstance(features, dict):
         raise BaselineError(Codes.INVALID_CONFIG, "Features must be a JSON object keyed by feature name")
-    controller_module = importlib.import_module(args.controller_module)
-    complete = getattr(controller_module, "complete", None)
-    if complete is None and hasattr(controller_module, "build_controller"):
-        complete = controller_module.build_controller(args.controller_model)
-    if not callable(complete):
-        raise BaselineError(Codes.BLOCKED_RESOURCE, "Controller module exposes no complete() callable")
-    proposer = ControllerProposer(complete, model_id=args.controller_model, catalog=list(ENABLED))
+    from . import opencode_go
+    if opencode_go.enabled(config):
+        if args.controller_model or args.controller_base_url:
+            raise BaselineError(Codes.INVALID_CONFIG, "Go short-test model/endpoint overrides are disabled")
+        config = opencode_go.resolve_catalog(config, args.out)
+    api = api_config.autoselection_config(
+        config,
+        model_id=args.controller_model,
+        base_url=args.controller_base_url,
+    )
+    model_id = api["model_id"]
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    from .autoselection.llm_budget import ApiBudget, BudgetedController
+
+    budget = ApiBudget.from_config(config, model_id=model_id, ledger_path=out / "api-ledger.jsonl")
+    if opencode_go.enabled(config):
+        budget.default_headers = opencode_go.headers(opencode_go.session_id(out))
+        budget.provider = "opencode_go"
+    ledger = budget.ledger
     broker_module = importlib.import_module(args.broker_module)
     if not hasattr(broker_module, "build_evaluator"):
         raise BaselineError(Codes.BLOCKED_RESOURCE, "Broker module exposes no build_evaluator()")
-    out = Path(args.out)
-    ledger = Ledger(out / "budget_ledger.jsonl", run_id="autoselection")
-    evaluator = broker_module.build_evaluator(config=config, pool=pool, ledger=ledger)
+    evaluator = broker_module.build_evaluator(config=config, pool=pool, ledger=ledger, resume=bool(args.resume))
     guard_formal_autoselection(config, evaluator=evaluator)
+    max_evaluations = int(args.max_evaluations if args.max_evaluations is not None else api["max_evaluations"])
+    n_lhs_seeds = int(args.n_lhs_seeds if args.n_lhs_seeds is not None else api["n_lhs_seeds"])
+    stagnation = int(args.stagnation_patience if args.stagnation_patience is not None else api["stagnation_patience"])
+    if max_evaluations < 1 or n_lhs_seeds < 1 or stagnation < 1:
+        raise BaselineError(Codes.INVALID_CONFIG, "AutoSelection search parameters must be positive")
     if args.engine == "upstream":
         if args.allow_deterministic_agents:
             raise BaselineError(Codes.BLOCKED_RESOURCE, "Deterministic AutoSelection agents are forbidden in the formal entry")
@@ -389,27 +490,29 @@ def cmd_autoselection_run(args):
         for line in (Path(pool.root) / "pool.jsonl").read_text(encoding="utf-8").splitlines():
             if line.strip():
                 records.append(json.loads(line))
-        action = feedback = selection = None
-        if args.agents_module or not args.allow_deterministic_agents:
-            agents = importlib.import_module(args.agents_module or "self_curate.baselines.autoselection.agents_factory")
-            built = agents.build_agents(config=config, model_id=args.controller_model)
-            guard_formal_autoselection(config, agents=built)
-            action = built.get("action")
-            feedback = built.get("feedback")
-            selection = built.get("selection")
+        agents = importlib.import_module(args.agents_module or "self_curate.baselines.autoselection.agents_factory")
+        built = agents.build_agents(
+            config=config,
+            model_id=model_id,
+            base_url=api["base_url"],
+            api_key=os.environ.get(api["api_key_env"]),
+            budget=budget,
+        )
+        guard_formal_autoselection(config, agents=built)
         runner = UpstreamMCTSRunner(
             records=records,
             pool_ids=list(pool.ids),
+            pool_fingerprint=pool.fingerprint(),
             output=out,
             features=features,
             evaluator=BrokerBackedEvaluator(broker=evaluator, EvalResult=upstream["EvalResult"]),
-            action_generator=action,
-            feedback_llm=feedback,
-            selection_llm=selection,
-            max_evaluations=int(args.max_evaluations),
+            action_generator=built.get("action"),
+            feedback_llm=built.get("feedback"),
+            selection_llm=built.get("selection"),
+            max_evaluations=max_evaluations,
             quota=config_module.quotas(config, len(pool))["k"],
-            n_lhs_seeds=int(args.n_lhs_seeds),
-            stagnation_patience=int(args.stagnation_patience),
+            n_lhs_seeds=n_lhs_seeds,
+            stagnation_patience=stagnation,
             k_exploration=float(args.k_exploration),
             seed=args.seed,
             resume=bool(args.resume),
@@ -422,10 +525,20 @@ def cmd_autoselection_run(args):
                 "evaluated": result["engine"].completed_evaluations,
                 "selection": result["selection"],
                 "synthetic": result["selection"]["metadata"].get("synthetic", False),
+                "api_ledger": str((out / "api-ledger.jsonl").resolve()),
+                "api_spent": budget.spent(),
             },
             as_json=True,
         )
         return 0
+    controller_module = importlib.import_module(args.controller_module or "self_curate.baselines.autoselection.openai_controller")
+    complete = getattr(controller_module, "complete", None)
+    if complete is None and hasattr(controller_module, "build_controller"):
+        complete = controller_module.build_controller(model_id, base_url=api["base_url"])
+    if not callable(complete):
+        raise BaselineError(Codes.BLOCKED_RESOURCE, "Controller module exposes no complete() callable")
+    complete = BudgetedController(complete, budget=budget, model_id=model_id)
+    proposer = ControllerProposer(complete, model_id=model_id, catalog=list(ENABLED))
     runner = AutoSelectionRunner(
         pool=pool,
         features=features,
@@ -433,7 +546,7 @@ def cmd_autoselection_run(args):
         proposer=proposer,
         k=config_module.quotas(config, len(pool))["k"],
         seed=args.seed,
-        max_evaluations=int(args.max_evaluations),
+        max_evaluations=max_evaluations,
         output=out,
         ledger=ledger,
         resume=bool(args.resume),
@@ -445,9 +558,95 @@ def cmd_autoselection_run(args):
             "evaluated": result["search"]["evaluated"],
             "selection": result["selection"],
             "synthetic": result["search"]["best"].get("synthetic", False),
+            "api_ledger": str((out / "api-ledger.jsonl").resolve()),
+            "api_spent": budget.spent(),
         },
         as_json=True,
     )
+    return 0
+
+
+def cmd_claude_selection(args):
+    """One-time Claude Code fixed-pool selection through the real CLI."""
+    from . import api_config
+    from .claude_code.launcher import ClaudeCodeAgent
+    from .claude_code.prompt_template import render_task
+    from .claude_code.workspace import materialize
+    from .reuse import selection_identity
+    from .selection_artifact import publish_selection_artifact
+
+    api_config.load_dotenv(args.env_file)
+    config = config_module.load(args.config)
+    config_module.production_gate(config, method="claude_code_fixed_pool", action="select")
+    pool = PoolView.load(args.pool)
+    k = config_module.quotas(config, len(pool))["k"]
+    from . import opencode_go
+    if opencode_go.enabled(config):
+        config = opencode_go.resolve_catalog(config, args.out)
+    api = api_config.claude_config(config)
+    if int(api["max_evaluations"] or 0) == 0 and not args.include_answers:
+        raise BaselineError(Codes.BLOCKED_RESOURCE, "File-only Claude selection needs --include-answers on a bounded pool; no sample broker is connected")
+    out = Path(args.out)
+    workspace = Path(args.workspace or (out / "workspace"))
+    features = read_json(args.features) if args.features else {}
+    task_text = render_task(
+        domain=pool.domain,
+        student_id=config["experiment"].get("primary_model") or "student",
+        pool_rows=len(pool),
+        k=k,
+        max_evaluations=int(api["max_evaluations"] or 0),
+        max_reads=int(api["max_reads"]),
+        dev_metric=args.dev_metric,
+        output_file="output/selection.json",
+        max_cost_usd=api["max_cost_usd"],
+    )
+    materialize(workspace, pool, k=k, features=features, task_text=task_text,
+                include_answers=bool(args.include_answers),
+                forbidden_paths=args.forbidden or ())
+    agent = ClaudeCodeAgent(
+        workspace=workspace, model_id=api["model_id"], cli_path=api["cli_path"],
+        max_turns=int(api["max_turns"]), max_cost_usd=api["max_cost_usd"],
+        max_searches=int(api["max_searches_per_dataset"] or 1),
+        max_input_tokens=api["max_input_tokens"], max_output_tokens=api["max_output_tokens"],
+        forbidden_paths=args.forbidden or (),
+        env_keys=(api["api_key_env"],),
+        process_env=opencode_go.claude_environment(config, out),
+        provider="opencode_go" if opencode_go.enabled(config) else "anthropic",
+    )
+    record = agent.run(task_text, run_dir=out / "run")
+    selection_path = workspace / "output" / "selection.json"
+    if not selection_path.is_file():
+        raise BaselineError(Codes.NOT_RUN, "Claude CLI produced no selection.json", path=str(selection_path))
+    value = read_json(selection_path)
+    ids = value.get("ids")
+    if not isinstance(ids, list) or len(ids) != k or len(set(ids)) != k or set(ids) - set(pool.ids):
+        raise BaselineError(Codes.INFEASIBLE_QUOTA, "Claude selection is not an exact-K pool subset", expected=k,
+                            actual=len(ids) if isinstance(ids, list) else None)
+    identity = selection_identity(
+        pool_sha256=pool.fingerprint(), selected_ids=ids, quota=k,
+        method="claude_code_fixed_pool", algorithm="claude_code_agent",
+        scorer={"model_id": api["model_id"], "cli_version": record.get("cli", {}).get("version")},
+        tokenizer_hashes=tuple(pool.manifest.get("tokenizer_hashes") or ()),
+        template_hash=pool.manifest.get("template_hash"),
+        extra={"selection_scope": "per_dataset_once", "model_dependence": "none"},
+    )
+    published = publish_selection_artifact(out / "selection", ids=ids, identity=identity,
+                                           method="claude_code_fixed_pool",
+                                           metadata={"synthetic": False, "model_id": api["model_id"]})
+    write_json(out / "claude-receipt.json", {
+        "schema": "claude-selection-receipt-v1",
+        "status": "completed",
+        "synthetic": False,
+        "model_id": api["model_id"],
+        "cli": record.get("cli"),
+        "run": record,
+        "identity_hash": identity["identity_hash"],
+        "selection": published,
+        "budget": {"max_turns": api["max_turns"], "max_cost_usd": api["max_cost_usd"],
+                   "max_reads": api["max_reads"], "max_input_tokens": api["max_input_tokens"],
+                   "max_output_tokens": api["max_output_tokens"]},
+    })
+    _emit({"selection": published, "receipt": str((out / "claude-receipt.json").resolve())}, as_json=True)
     return 0
 
 
@@ -974,9 +1173,17 @@ def cmd_features(args):
         pool,
         ifd_scores=ifd,
         varentropy_scores=varentropy,
+        quality_scores=read_json(args.quality) if args.quality else None,
+        mona_scores=read_json(args.mona) if args.mona else None,
+        sae_topk=read_json(args.sae) if args.sae else None,
         output=args.out,
         ngram_size=args.ngram_size,
         producer={"ifd": args.ifd, "varentropy": args.varentropy},
+        ifd_identity=read_json(args.ifd_identity) if args.ifd_identity else None,
+        varentropy_identity=read_json(args.varentropy_identity) if args.varentropy_identity else None,
+        quality_identity=read_json(args.quality_identity) if args.quality_identity else None,
+        mona_identity=read_json(args.mona_identity) if args.mona_identity else None,
+        sae_identity=read_json(args.sae_identity) if args.sae_identity else None,
     )
     _emit(
         {
@@ -1042,6 +1249,7 @@ def cmd_collect_less(args):
     from .less.projection import make_projector
     from ..preparation.ordinary_tokenization import renderer
     from .less.collector import checkpoint_digest
+    from .less.warmup import read_warmup_metadata
 
     try:
         from peft import PeftModel
@@ -1055,15 +1263,27 @@ def cmd_collect_less(args):
             row = json.loads(line)
             records[row["id"]] = row
     tokenizer = gpu.load_tokenizer(args.model_path)
-    model, device = gpu.load_model(args.model_path, dtype="bfloat16", device=args.device)
+    device = gpu.device_of(args.device)
     identity_info = renderer(tokenizer).identity.to_dict()
-    checkpoints = sorted(Path(args.warmup).glob("checkpoint-*"), key=lambda path: int(path.name.split("-")[1]))
+    warmup_metadata = None
+    metadata_path = Path(args.warmup) / "warmup-complete.json"
+    if metadata_path.is_file():
+        warmup_metadata = read_warmup_metadata(args.warmup)
+        if warmup_metadata.get("pool_fingerprint") and warmup_metadata["pool_fingerprint"] != pool.fingerprint():
+            raise BaselineError(Codes.STALE_CACHE, "Warmup pool differs from the collection pool")
+        if warmup_metadata.get("model_path") and Path(warmup_metadata["model_path"]).resolve() != Path(args.model_path).resolve():
+            raise BaselineError(Codes.STALE_CACHE, "Warmup base model path differs")
+        checkpoints = [Path(args.warmup) / name for name in warmup_metadata["checkpoint_names"]]
+    else:
+        checkpoints = sorted(Path(args.warmup).glob("checkpoint-*"), key=lambda path: int(path.name.split("-")[1]))
     if not checkpoints:
         raise BaselineError(Codes.BLOCKED_RESOURCE, "Warmup directory has no checkpoints", path=args.warmup)
     sketch = make_projector(args.projector, args.projection_dim, args.seed, block_size=128, device=device)
     dev_tasks = None
+    dev_task_rows = []
     if args.dev_file:
         dev_rows = [json.loads(line) for line in Path(args.dev_file).read_text(encoding="utf-8").splitlines() if line.strip()]
+        dev_task_rows = dev_rows
         from .splits import assert_dev_isolated
 
         assert_dev_isolated(pool, dev_rows)
@@ -1082,6 +1302,7 @@ def cmd_collect_less(args):
     cache_roots = {}
     dev_roots = {}
     for checkpoint in checkpoints:
+        model, device = gpu.load_model(args.model_path, dtype="bfloat16", device=args.device)
         wrapped = PeftModel.from_pretrained(model, str(checkpoint), is_trainable=True)
         wrapped.eval()
         for name, parameter in wrapped.named_parameters():
@@ -1137,7 +1358,7 @@ def cmd_collect_less(args):
             for group, key in dev[str(checkpoint)].items():
                 dev_roots[(checkpoint.name, group)] = str(cache.directory(key))
         cache_roots[checkpoint.name] = str(cache.directory(result[str(checkpoint)][0]))
-        del wrapped
+        del wrapped, model, parameters
     write_json(
         Path(args.out) / "less-features.json",
         {
@@ -1160,31 +1381,60 @@ def cmd_collect_less(args):
             "feature_normalization": "normalized",
         },
     )
-    manifest = {
-        "checkpoints": [path.name for path in checkpoints],
-        "training": {name: f"{root}/features.npy" for name, root in cache_roots.items()},
-        "dev": {
-            name: {
-                group: f"{dev_roots[(name, group)]}/features.npy"
-                for (other, group) in sorted(dev_roots)
-                if other == name
-            }
-            for name in dev_outputs
+    from . import feature_manifest
+
+    rates = [float(value) for value in args.epoch_average_lrs.split(",")] if args.epoch_average_lrs else None
+    if rates is None and warmup_metadata is not None:
+        rates = [float(value) for value in warmup_metadata["average_learning_rates"]]
+    if rates is not None and len(rates) != len(checkpoints):
+        raise BaselineError(Codes.INVALID_CONFIG, "Epoch-average LR count differs from the checkpoint list", rates=len(rates), checkpoints=len(checkpoints))
+    explicit = [float(value) for value in args.checkpoint_weights.split(",")] if args.checkpoint_weights else None
+    if rates is not None:
+        weight_rule, weights = "epoch_average_lr", None
+    elif explicit is not None:
+        weight_rule, weights = "explicit", explicit
+    else:
+        weight_rule, weights = "missing", None
+    checkpoint_hashes = {path.name: checkpoint_digest(path) for path in checkpoints}
+    manifest = feature_manifest.build_manifest(
+        cache_root=cache.root,
+        method="less",
+        pool=pool,
+        identity=cache.identity,
+        training={name: (key, None) for name, key in outputs.items()},
+        dev=dev_outputs,
+        checkpoints=[path.name for path in checkpoints],
+        checkpoint_hashes=checkpoint_hashes,
+        checkpoint_paths={path.name: str(path.resolve()) for path in checkpoints},
+        weight_rule=weight_rule,
+        weights=weights,
+        average_learning_rates=rates,
+        dev_tasks={"rows": dev_task_rows},
+        extra={
+            "projection_dim": args.projection_dim,
+            "projection_seed": args.seed,
+            "projector": sketch.identity(),
+            "train_gradient_type": "sgd" if args.sgd else "adam",
+            "dev_gradient_type": args.dev_gradient_type,
+            "feature_normalization": "normalized",
+            "pool_path": str(pool.root.resolve()),
+            "warmup": str(Path(args.warmup).resolve()),
+            "warmup_metadata": ({ "path": str(metadata_path.resolve()), "sha256": sha256_file(metadata_path) }
+                                 if warmup_metadata is not None else None),
+            "model_path": str(Path(args.model_path).resolve()),
+            "model_hash": args.model_hash,
+            "dev_per_skill": args.dev_per_skill,
+            "dev_groups": sorted({task["group"] for task in (dev_tasks or [])}),
+            "source": "packaged_less_collector",
+            "weight_variant": args.weight_variant,
         },
-        "gradient_type": "sgd" if args.sgd else "adam",
-        "dev_gradient_type": args.dev_gradient_type,
-        "normalization": "normalized",
-        "weights": [1.0] * len(checkpoints) if not args.epoch_average_lrs else None,
-        "average_learning_rates": [float(value) for value in args.epoch_average_lrs.split(",")] if args.epoch_average_lrs else None,
-        "weight_rule": "epoch_average_lr" if args.epoch_average_lrs else "explicit",
-        "meta": {
-            "optimizer_state": "absent" if args.sgd else "present",
-            "projector": sketch.identity()["projector"],
-            "normalization": "normalized",
-        },
-    }
+    )
     write_json(Path(args.out) / "features-manifest.json", manifest)
-    _emit({"out": args.out, "checkpoints": list(outputs), "keys": outputs}, as_json=True)
+    features = read_json(Path(args.out) / "less-features.json")
+    features["manifest_sha256"] = sha256_file(Path(args.out) / "features-manifest.json")
+    features["features_id"] = manifest["features_id"]
+    write_json(Path(args.out) / "less-features.json", features)
+    _emit({"out": args.out, "checkpoints": list(outputs), "keys": outputs, "features_id": manifest["features_id"]}, as_json=True)
     return 0
 
 
@@ -1219,7 +1469,85 @@ def cmd_warmup_less(args):
         seed=args.seed,
         device=args.device,
     )
-    _emit({"out": args.out, "rows": result["rows"], "checkpoints": result["checkpoints"]}, as_json=True)
+    _emit({"out": args.out, "rows": result["rows"], "checkpoints": result["checkpoints"],
+           "average_learning_rates": result["average_learning_rates"]}, as_json=True)
+    return 0
+
+
+def cmd_nice_sign_check(args):
+    """Recompute NICE development gradients and produce the receipt."""
+    from . import gpu
+    from .nice.sign_check import build_sketch, read_tasks, run_sign_check
+
+    try:
+        from peft import PeftModel
+    except ImportError as exc:
+        raise BaselineError(Codes.BLOCKED_RESOURCE, "NICE sign check needs peft") from exc
+    import torch
+
+    manifest = read_json(args.manifest)
+    if manifest.get("schema") != "baseline-features-manifest-v2" or manifest.get("method") != "nice":
+        raise BaselineError(Codes.INVALID_CONFIG, "Sign check needs a NICE v2 features manifest")
+    names = list(manifest.get("checkpoints") or [])
+    hashes = dict(manifest.get("checkpoint_hashes") or {})
+    paths = dict(manifest.get("checkpoint_paths") or {})
+    if not names or set(paths) != set(names) or set(hashes) != set(names):
+        raise BaselineError(Codes.INTEGRITY, "Manifest checkpoint paths/hashes are incomplete")
+    checkpoints = [Path(paths[name]) for name in names]
+    missing = [str(path) for path in checkpoints if not path.is_dir()]
+    if missing:
+        raise BaselineError(Codes.BLOCKED_RESOURCE, "NICE checkpoint is missing", paths=missing)
+    tokenizer = gpu.load_tokenizer(args.model_path)
+    base, device = gpu.load_model(args.model_path, dtype="bfloat16", device=args.device)
+    cache = {}
+    def model_for(checkpoint):
+        if str(checkpoint) not in cache:
+            model = PeftModel.from_pretrained(base, str(checkpoint), is_trainable=True)
+            model.eval()
+            for parameter in model.parameters():
+                parameter.requires_grad_(False)
+            for name, parameter in model.named_parameters():
+                parameter.requires_grad_("lora" in name.lower())
+            cache[str(checkpoint)] = (model, tuple((n, p) for n, p in model.named_parameters() if p.requires_grad))
+        return cache[str(checkpoint)][0]
+    def parameters_for(checkpoint):
+        model_for(checkpoint)
+        return cache[str(checkpoint)][1]
+    tasks = read_tasks(args.tasks) if args.tasks else (manifest.get("dev_tasks_by_checkpoint") or {}).get(names[0], {}).get("rows")
+    if args.tasks:
+        tasks_by_checkpoint = None
+    else:
+        files = manifest.get("dev_task_files") or {}
+        tasks_by_checkpoint = {}
+        for name in names:
+            entry = files.get(name)
+            if not entry or not Path(entry.get("path", "")).is_file():
+                raise BaselineError(Codes.BLOCKED_RESOURCE, "Per-checkpoint development task file is missing", checkpoint=name)
+            if __import__("hashlib").sha256(Path(entry["path"]).read_bytes()).hexdigest() != entry.get("sha256"):
+                raise BaselineError(Codes.STALE_CACHE, "Per-checkpoint development task file changed", checkpoint=name)
+            tasks_by_checkpoint[name] = read_tasks(entry["path"])
+        tasks = tasks_by_checkpoint[names[0]]
+    sketch = build_sketch(manifest, device=args.device, block_size=args.block_size)
+    receipt = run_sign_check(
+        manifest_path=args.manifest,
+        tasks=tasks,
+        checkpoints=names,
+        checkpoint_hashes=hashes,
+        model_for=model_for,
+        parameters_for=parameters_for,
+        sketch=sketch,
+        output=args.out or (Path(args.manifest).parent / "sign-check-receipt.json"),
+        backend=args.backend,
+        policy=args.policy,
+        do_normalize=bool(manifest.get("do_normalize")),
+        worst_case_protect=True,
+        device=args.device,
+        task_file=args.tasks,
+        tasks_by_checkpoint=tasks_by_checkpoint,
+    )
+    _emit({"receipt": str(Path(args.out or (Path(args.manifest).parent / "sign-check-receipt.json")).resolve()),
+           "passed": receipt["passed"], "synthetic": receipt["synthetic"],
+           "tasks_checked": receipt["numeric"]["tasks_checked"]}, as_json=True)
     return 0
 
 
@@ -1422,24 +1750,47 @@ def build_parser():
     select.add_argument("--method", required=True)
     select.add_argument("--out", required=True)
     select.add_argument("--features-manifest")
+    select.add_argument("--expected-model-hash", help="system-held checkpoint/content hash for formal feature consumption")
     select.add_argument("--features")
     select.add_argument("--nll-cache")
     select.add_argument("--mock", action="store_true", help="explicit mock-only path for AutoSelection; never an experiment")
     select.set_defaults(func=cmd_select)
 
-    auto = sub.add_parser("run-autoselection", help="formal AutoSelection: controller adapter + candidate-SFT broker")
+    claude = sub.add_parser("run-claude-selection", help="one-time Claude Code fixed-pool selection")
+    claude.add_argument("--config", required=True)
+    claude.add_argument("--pool", required=True)
+    claude.add_argument("--out", required=True)
+    claude.add_argument("--workspace")
+    claude.add_argument("--features")
+    claude.add_argument("--env-file", default=".env")
+    claude.add_argument("--dev-metric", default="selection_dev")
+    claude.add_argument("--include-answers", action="store_true", help="explicit local workspace variant; never paid labeling")
+    claude.add_argument("--forbidden", nargs="*", default=(), help="final-test paths that must not be visible")
+    claude.set_defaults(func=cmd_claude_selection)
+
+    preflight = sub.add_parser("api-preflight", help="check non-secret API configuration and key presence")
+    preflight.add_argument("--config", required=True)
+    preflight.add_argument("--env-file", default=".env")
+    preflight.add_argument("--require-keys", action="store_true")
+    preflight.add_argument("--check-cli", action="store_true")
+    preflight.set_defaults(func=cmd_api_preflight)
+
+    auto = sub.add_parser("run-autoselection", help="formal AutoSelection: official agents + budget + candidate-SFT broker")
     auto.add_argument("--config", required=True)
     auto.add_argument("--pool", required=True)
-    auto.add_argument("--features", required=True, help="JSON object keyed by feature name")
-    auto.add_argument("--controller-module", required=True)
-    auto.add_argument("--controller-model", required=True)
+    auto.add_argument("--features-manifest", help="versioned AutoSelection feature manifest (required for approved runs)")
+    auto.add_argument("--features", help="test-only flat feature dictionary; never accepted by an approved run")
+    auto.add_argument("--controller-module", help="simplified-engine controller module; default OpenAI controller")
+    auto.add_argument("--controller-model", help="explicit exact model ID; default is the project config")
+    auto.add_argument("--controller-base-url", help="explicit endpoint; default is the project config")
     auto.add_argument("--broker-module", required=True)
     auto.add_argument("--out", required=True)
+    auto.add_argument("--env-file", default=".env")
     auto.add_argument("--seed", type=int, default=42)
-    auto.add_argument("--max-evaluations", type=int, default=15)
+    auto.add_argument("--max-evaluations", type=int, help="override config MAX_EVALUATIONS=15")
     auto.add_argument("--engine", choices=("upstream", "simplified"), default="upstream")
-    auto.add_argument("--n-lhs-seeds", type=int, default=3)
-    auto.add_argument("--stagnation-patience", type=int, default=4)
+    auto.add_argument("--n-lhs-seeds", type=int, help="override config N_LHS_SEEDS=3")
+    auto.add_argument("--stagnation-patience", type=int, help="override config STAGNATION_PATIENCE=4")
     auto.add_argument("--k-exploration", type=float, default=1.5)
     auto.add_argument("--agents-module", help="module exposing build_agents(config, model_id)")
     auto.add_argument("--allow-deterministic-agents", action="store_true", help="local behavior test only")
@@ -1531,6 +1882,14 @@ def build_parser():
     features.add_argument("--out", required=True)
     features.add_argument("--ifd", help="JSON id->IFD from Superfiltering")
     features.add_argument("--varentropy", help="JSON id->varentropy")
+    features.add_argument("--quality", help="JSON id->quality score")
+    features.add_argument("--mona", help="JSON id->{task: similarity}")
+    features.add_argument("--sae", help="JSON id->{indices:[...], values:[...]}")
+    features.add_argument("--ifd-identity", help="JSON identity of the IFD producer model/tokenizer/template")
+    features.add_argument("--varentropy-identity", help="JSON identity of the varentropy producer")
+    features.add_argument("--quality-identity", help="JSON identity of the quality producer")
+    features.add_argument("--mona-identity", help="JSON identity of the MONA producer")
+    features.add_argument("--sae-identity", help="JSON identity of the SAE producer")
     features.add_argument("--ngram-size", type=int, default=3)
     features.set_defaults(func=cmd_features)
 
@@ -1587,7 +1946,20 @@ def build_parser():
     less.add_argument("--dev-seed", type=int, default=20261121)
     less.add_argument("--dev-file", help="selection_dev.jsonl from make-splits (must not overlap the candidate pool)")
     less.add_argument("--epoch-average-lrs", help="comma-separated epoch-average learning rates (official weight rule)")
+    less.add_argument("--checkpoint-weights", help="explicit comma-separated checkpoint weights; do not use equal weights without --weight-variant equal_explicit")
+    less.add_argument("--weight-variant", choices=("equal_explicit",), help="explicitly name the only allowed equal-weight variant")
     less.set_defaults(func=cmd_collect_less)
+
+    sign = sub.add_parser("nice-sign-check", help="GPU: recompute NICE dev gradients and publish the sign receipt")
+    sign.add_argument("--manifest", required=True)
+    sign.add_argument("--tasks", help="single JSONL task set; default: per-checkpoint files from the manifest")
+    sign.add_argument("--model-path", required=True)
+    sign.add_argument("--out")
+    sign.add_argument("--backend", choices=("real", "mock"), default="real")
+    sign.add_argument("--policy", default="vanilla")
+    sign.add_argument("--device", default="cuda")
+    sign.add_argument("--block-size", type=int, default=128)
+    sign.set_defaults(func=cmd_nice_sign_check)
 
     warmup = sub.add_parser("warmup-less", help="GPU: LoRA warmup for LESS with optimizer state")
     warmup.add_argument("--pool", required=True)

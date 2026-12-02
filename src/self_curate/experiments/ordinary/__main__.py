@@ -44,8 +44,13 @@ def main(argv=None):
     p=sub.add_parser('preparation-check')
     for key in ('lock','bindings','environment','output'):p.add_argument('--'+key,required=True)
     p.add_argument('--target',choices=('gpu','grader'),required=True)
+    p=sub.add_parser('exp002');p.add_argument('--bundle',required=True)
+    p.add_argument('--mode',choices=('v0','v1','v3'));p.add_argument('--output',required=True);p.add_argument('--resume',action='store_true')
     args=parser.parse_args(argv)
-    if args.command=='preparation-check':
+    if args.command=='exp002':
+        from .exp002_entry import build_bundle
+        print(build_bundle(args.bundle,mode=args.mode,output=args.output,resume=args.resume))
+    elif args.command=='preparation-check':
         from .preparation_check import check
         value=check(args.lock,args.bindings,args.environment,args.target,args.output)
         print({'ready':value['ready'],'report':args.output})

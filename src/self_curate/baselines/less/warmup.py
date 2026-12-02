@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 
 from ..errors import BaselineError, Codes
+from ..common import digest
 from ..offline import apply as apply_offline
 
 
@@ -97,6 +98,10 @@ def run_warmup(
         bias="none",
     )
     model = get_peft_model(model, config)
+    if hasattr(model, "enable_input_require_grads"):
+        model.enable_input_require_grads()
+    if hasattr(model.config, "use_cache"):
+        model.config.use_cache = False
     model.train()
     trainable = [(name, parameter) for name, parameter in model.named_parameters() if parameter.requires_grad]
     if not trainable:
@@ -117,24 +122,31 @@ def run_warmup(
                 for key in ("input_ids", "attention_mask", "labels")
             }
 
-    total_steps = max(1, (len(encoded) * int(epochs) + micro_batch_size * gradient_accumulation_steps - 1) // (micro_batch_size * gradient_accumulation_steps))
-    fractions = [index / checkpoints for index in range(1, checkpoints + 1)]
-    save_steps = sorted({max(1, int(round(total_steps * value))) for value in fractions})
+    # Epoch boundaries come from Trainer's real dataloader/update schedule.
+    # Dividing an estimated step count can save in the middle of an epoch.
+    if int(checkpoints) != int(epochs) or int(epochs) != epochs:
+        raise BaselineError(Codes.INVALID_CONFIG, "Warmup requires one checkpoint per complete epoch")
+    learning_rate_trace = []
+    saved_steps = []
 
     class SaveAt(TrainerCallback):
-        def on_step_end(self, args, state, control, **kwargs):
-            if int(state.global_step) in save_steps:
-                control.should_save = True
+        def on_step_begin(self, args, state, control, **kwargs):
+            optimizer = kwargs.get("optimizer")
+            if optimizer is None or not optimizer.param_groups:
+                raise BaselineError(Codes.BLOCKED_RESOURCE, "Actual warmup optimizer LR is unavailable")
+            # This is the LR used by the upcoming optimizer update, before
+            # scheduler.step(). Do not substitute the initial configured LR.
+            learning_rate_trace.append((int(state.global_step) + 1,
+                                        float(optimizer.param_groups[0]["lr"])))
             return control
 
     save_callback = SaveAt()
 
     class SaveAtSteps(Trainer):
-        def _save_checkpoint(self, model, trial, metrics=None):
-            super()._save_checkpoint(model, trial, metrics)
+        def _save_checkpoint(self, model, trial, *args, **kwargs):
+            super()._save_checkpoint(model, trial, *args, **kwargs)
             step = int(self.state.global_step)
-            if step not in save_steps:
-                return
+            saved_steps.append(step)
             folder = Path(self.args.output_dir) / f"checkpoint-{step}"
             self._write_moments(folder)
 
@@ -165,8 +177,8 @@ def run_warmup(
             write_json(folder / "lora-parameter-names.json", {"names": names, "layout": layout})
 
     output = Path(output)
-    if (output / "warmup-complete.json").exists():
-        raise BaselineError(Codes.INTEGRITY, "Warmup output already exists", path=str(output))
+    if output.exists() and any(output.iterdir()):
+        raise BaselineError(Codes.INTEGRITY, "Warmup output is nonempty; preserve it and choose a fresh directory", path=str(output))
     output.mkdir(parents=True, exist_ok=True)
     arguments = TrainingArguments(
         output_dir=str(output),
@@ -177,9 +189,9 @@ def run_warmup(
         bf16=True,
         max_grad_norm=1.0,
         logging_steps=5,
-        save_strategy="steps",
-        save_steps=save_steps[0] if save_steps else 1000000,
-        save_total_limit=checkpoints + 1,
+        save_strategy="epoch",
+        save_total_limit=None,
+        gradient_checkpointing=True,
         report_to="none",
         seed=int(seed),
         data_seed=int(seed),
@@ -192,18 +204,90 @@ def run_warmup(
     folder = output / f"checkpoint-{final}"
     if not (folder / "optimizer-state.json").exists():
         trainer._write_moments(folder)
-    write_json(
-        output / "warmup-complete.json",
-        {
-            "schema": "baseline-less-warmup-v1",
-            "fraction": float(fraction),
-            "rows": len(encoded),
-            "epochs": int(epochs),
-            "learning_rate": float(learning_rate),
-            "lora": {"r": int(lora_r), "alpha": int(lora_alpha), "targets": list(target_modules or default_lora_targets())},
-            "checkpoints": [f"checkpoint-{step}" for step in save_steps],
-            "global_step": final,
-            "synthetic": False,
-        },
-    )
-    return {"checkpoints": save_steps, "rows": len(encoded), "layout": layout}
+    checkpoint_steps = sorted(set(saved_steps))
+    if len(checkpoint_steps) != int(checkpoints) or checkpoint_steps[-1] != final:
+        raise BaselineError(Codes.INTEGRITY, "Warmup must save every complete epoch", steps=checkpoint_steps)
+    trace = sorted(learning_rate_trace)
+    if not trace:
+        raise BaselineError(Codes.INTEGRITY, "Actual optimizer LR trace is missing")
+    rates, previous_step = [], 0
+    for step in checkpoint_steps:
+        values = [rate for trace_step, rate in trace if previous_step < trace_step <= step]
+        if not values:
+            raise BaselineError(Codes.INTEGRITY, "Warmup checkpoint has no actual LR observations", step=step)
+        rates.append(sum(values) / len(values))
+        previous_step = step
+    checkpoint_names = [f"checkpoint-{step}" for step in checkpoint_steps]
+    metadata = {
+        "schema": "baseline-less-warmup-v1",
+        "fraction": float(fraction),
+        "rows": len(encoded),
+        "epochs": int(epochs),
+        "learning_rate": float(learning_rate),
+        "lora": {"r": int(lora_r), "alpha": int(lora_alpha), "targets": list(target_modules or default_lora_targets())},
+        "checkpoints": checkpoint_names,
+        "checkpoint_names": checkpoint_names,
+        "checkpoint_steps": checkpoint_steps,
+        "average_learning_rates": rates,
+        "weight_rule": "epoch_average_lr",
+        "global_step": final,
+        "final_checkpoint": f"checkpoint-{final}",
+        "learning_rate_trace": [{"step": step, "lr": rate} for step, rate in trace],
+        "learning_rate_average_basis": "mean of optimizer param-group learning rates over the interval ending at each checkpoint",
+        "synthetic": False,
+        "pool_fingerprint": pool.fingerprint(),
+        "selected_ids": selected,
+        "selected_ids_hash": digest(selected),
+        "model_path": str(Path(model_path).resolve()),
+        "max_length": int(max_length),
+        "seed": int(seed),
+        "save_rule": "one_native_checkpoint_per_epoch",
+    }
+    from .collector import checkpoint_digest
+    metadata["checkpoint_hashes"] = {name: checkpoint_digest(output / name) for name in checkpoint_names}
+    write_json(output / "warmup-complete.json", metadata)
+    return {"checkpoints": checkpoint_steps, "checkpoint_names": checkpoint_names,
+            "average_learning_rates": rates, "rows": len(encoded), "layout": layout,
+            "metadata": metadata}
+
+
+def read_warmup_metadata(path):
+    """Read the producer-written checkpoint list and epoch-average LRs."""
+    root = Path(path)
+    metadata_path = root / "warmup-complete.json"
+    if not metadata_path.is_file():
+        raise BaselineError(Codes.BLOCKED_RESOURCE, "Warmup metadata is missing; run the packaged warmup", path=str(metadata_path))
+    import json
+
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    names = metadata.get("checkpoint_names") or metadata.get("checkpoints")
+    steps = metadata.get("checkpoint_steps")
+    rates = metadata.get("average_learning_rates")
+    if not isinstance(names, list) or not names:
+        raise BaselineError(Codes.INTEGRITY, "Warmup metadata has no checkpoint list")
+    if not isinstance(steps, list) or len(steps) != len(names):
+        raise BaselineError(Codes.INTEGRITY, "Warmup metadata checkpoint steps differ from names")
+    if not isinstance(rates, list) or len(rates) != len(names):
+        raise BaselineError(Codes.INTEGRITY, "Warmup metadata lacks one epoch-average LR per checkpoint")
+    import math
+    if len(set(names)) != len(names) or steps != sorted(set(steps)):
+        raise BaselineError(Codes.INTEGRITY, "Warmup checkpoint list is duplicated or unordered")
+    if any(not math.isfinite(float(rate)) or float(rate) < 0 for rate in rates) or not any(float(rate) > 0 for rate in rates):
+        raise BaselineError(Codes.INTEGRITY, "Invalid observed warmup learning rates")
+    for name, step in zip(names, steps):
+        if name != f"checkpoint-{int(step)}":
+            raise BaselineError(Codes.INTEGRITY, "Invalid warmup checkpoint name", name=name)
+        folder = root / name
+        if not folder.is_dir():
+            raise BaselineError(Codes.BLOCKED_RESOURCE, "Warmup checkpoint is missing", path=str(folder))
+        if int(name.split("-")[-1]) != int(step):
+            raise BaselineError(Codes.INTEGRITY, "Warmup checkpoint name/step differ", name=name, step=step)
+    hashes = metadata.get("checkpoint_hashes")
+    if hashes is not None:
+        from .collector import checkpoint_digest
+        if set(hashes) != set(names):
+            raise BaselineError(Codes.INTEGRITY, "Warmup checkpoint hash set differs")
+        for name in names:
+            if checkpoint_digest(root / name) != hashes[name]:
+                raise BaselineError(Codes.INTEGRITY, "Warmup checkpoint content changed", checkpoint=name)
+    return metadata

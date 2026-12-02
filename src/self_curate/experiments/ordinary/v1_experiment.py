@@ -98,6 +98,8 @@ class V1Runner:
         initial_model_ref,
         initial_model_hash,
         resume=False,
+        refresh=True,
+        initial_metric_snapshot=None,
     ):
         if not isinstance(program, ProgramSpec):
             raise TypeError("V1Runner needs a validated ProgramSpec")
@@ -115,6 +117,11 @@ class V1Runner:
         self.initial_model_ref = initial_model_ref
         self.initial_model_hash = str(initial_model_hash)
         self.resume = bool(resume)
+        self.refresh = bool(refresh)
+        self.mode = "v1" if self.refresh else "v0"
+        self.initial_metric_snapshot = initial_metric_snapshot
+        if not self.refresh and initial_metric_snapshot is None:
+            raise ValueError("V0 needs the initial frozen metric snapshot; no-refresh does not mean 'no metrics'")
         self.records: list[RoundRecord] = []
         self.exposed: set[str] = set()
         self.model_ref = self.initial_model_ref
@@ -128,12 +135,15 @@ class V1Runner:
     def _expected_header(self):
         return {
             "schema": SCHEMA,
+            "mode": self.mode,
+            "refresh": self.refresh,
             "program_hash": self.program.recipe_hash,
             "direction_hash": self.direction.direction_hash,
             "pool_fingerprint": digest(list(self.pool_ids)),
             "total_budget": sum(self.round_budgets),
             "round_budgets": list(self.round_budgets),
             "initial_model_hash": self.initial_model_hash,
+            "initial_metric_hash": getattr(self.initial_metric_snapshot, "snapshot_hash", self.initial_metric_snapshot if isinstance(self.initial_metric_snapshot, str) else None),
         }
 
     def _load(self):
@@ -144,6 +154,11 @@ class V1Runner:
         if not self.resume:
             raise FileExistsError(f"{self.state_path} exists; pass resume=True or choose a fresh output")
         payload = json.loads(self.state_path.read_text(encoding="utf-8"))
+        saved_snapshot = payload.get("initial_metric_snapshot")
+        if saved_snapshot is not None:
+            from self_curate.signals.metric_snapshot import MetricSnapshot
+
+            self.initial_metric_snapshot = MetricSnapshot.from_dict(saved_snapshot)
         expected = self._expected_header()
         for key, value in expected.items():
             if payload.get(key) != value:
@@ -198,6 +213,8 @@ class V1Runner:
             self.cumulative_gpu_hours += float(row.gpu_hours or 0)
         self.pending = payload.get("pending_refresh")
         self.in_progress = payload.get("in_progress")
+        if self.refresher is not None and self.initial_metric_snapshot is not None:
+            self.refresher.initial_snapshot = self.initial_metric_snapshot
         if self.pending and self.pending.get("round") != len(self.records) + 1:
             raise ValueError("V1 pending refresh does not follow the completed rounds")
         if self.pending:
@@ -230,6 +247,8 @@ class V1Runner:
             "exposed_ids": sorted(self.exposed),
             "spent_cost_usd": self.spent_cost,
             "total_gpu_hours": self.cumulative_gpu_hours,
+            "initial_metric_snapshot": (self.initial_metric_snapshot.to_dict()
+                                        if hasattr(self.initial_metric_snapshot, "to_dict") else None),
             "last_refresh": self.last_refresh,
             "pending_refresh": self.pending,
             "in_progress": self.in_progress,
@@ -257,6 +276,15 @@ class V1Runner:
         return tuple(ids)
 
     def _refresh_and_finish(self, round_index, record):
+        if not self.refresh:
+            metric_version = getattr(self.initial_metric_snapshot, "snapshot_hash", None)
+            if metric_version is None:
+                raise ValueError("V0 initial metric snapshot has no snapshot_hash")
+            completed = replace(record, metric_version=metric_version, refresh_skills=())
+            self.records.append(completed)
+            self.pending = None
+            self._save()
+            return
         import inspect
         extra = {"previous_refresh": self.last_refresh} if "previous_refresh" in inspect.signature(self.refresher).parameters else {}
         if "training_records" in inspect.signature(self.refresher).parameters:
@@ -294,6 +322,8 @@ class V1Runner:
                 if round_index < ROUNDS:
                     self._refresh_and_finish(round_index, record)
                 else:
+                    if not self.refresh:
+                        record = replace(record, metric_version=getattr(self.initial_metric_snapshot, "snapshot_hash", None), refresh_skills=())
                     self.records.append(record)
                     self.pending = None
                     self._save()
@@ -386,6 +416,8 @@ class V1Runner:
             if round_index < ROUNDS:
                 self._refresh_and_finish(round_index, record)
             else:
+                if not self.refresh:
+                    record = replace(record, metric_version=getattr(self.initial_metric_snapshot, "snapshot_hash", None), refresh_skills=())
                 self.records.append(record)
                 self.pending = None
                 self._save()

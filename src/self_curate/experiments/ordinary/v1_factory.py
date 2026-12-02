@@ -30,17 +30,18 @@ from self_curate.signals.metric_snapshot import build_snapshot
 class SnapshotView(MetricView):
     """V1-only historical metric view, bound to its frozen per-row mapping."""
 
-    def __init__(self, view, snapshot):
+    def __init__(self, view, snapshot, *, allow_model_mismatch=False):
         from self_curate.signals.metric_snapshot import validate_snapshot
         records = tuple(view.record(i) for i in view.data_ids)
         validate_snapshot(snapshot, records)
         super().__init__(records)
         self.snapshot = snapshot
+        self.allow_model_mismatch = bool(allow_model_mismatch)
         self.selection_snapshot_hash = snapshot.snapshot_hash
 
     def signal_batch(self, data_ids, model_ref, spec, *, fields=(), missing="error", percentile_reference=None):
         from self_curate.signals.metric_snapshot import metric_key, definition_hash
-        if model_ref.model_hash != self.snapshot.model_hash:
+        if not self.allow_model_mismatch and model_ref.model_hash != self.snapshot.model_hash:
             raise ValueError("Historical metric snapshot belongs to another selection model")
         if percentile_reference is not None or any(f not in ("nll", "entropy") for f in fields):
             raise ValueError("V1 historical metrics currently require raw NLL/entropy; no foreign CDF reuse")
@@ -79,7 +80,7 @@ class V1ContextBuilder:
     result implicitly shrinks the selector's candidate set.
     """
 
-    def __init__(self, *, view, quality, budget, model_ref_for, signals_for_round, signal_versions, snapshot=None, max_nodes=128, training_seed=42):
+    def __init__(self, *, view, quality, budget, model_ref_for, signals_for_round, signal_versions, snapshot=None, max_nodes=128, training_seed=42, allow_snapshot_round_mismatch=False):
         self.view = view
         self.snapshot = snapshot
         self.quality = quality
@@ -89,6 +90,7 @@ class V1ContextBuilder:
         self.signal_versions = dict(signal_versions)
         self.max_nodes = int(max_nodes)
         self.training_seed = int(training_seed)
+        self.allow_snapshot_round_mismatch = bool(allow_snapshot_round_mismatch)
         self.view_version = digest(list(view.data_ids))
 
     def __call__(self, *, program, round_index, model_ref, excluded_ids, quota, refresh=None):
@@ -132,13 +134,27 @@ class V1ContextBuilder:
             # Refresh updates metrics only; candidate range remains the fixed program + unexposed IDs.
         if self.snapshot is not None:
             model = self.model_ref_for(model_ref)
-            if (self.snapshot.model_hash != model.model_hash
+            if ((not self.allow_snapshot_round_mismatch and self.snapshot.model_hash != model.model_hash)
                 or self.snapshot.program_hash != program.recipe_hash
-                or self.snapshot.round_index != round_index
-                or self.snapshot.exposure_hash != digest({"excluded": sorted(excluded)})):
-                raise BaselineError(Codes.STALE_CACHE, "Metric snapshot model/program/round/exposure changed")
+                or (not self.allow_snapshot_round_mismatch and self.snapshot.round_index != round_index)
+                or (not self.allow_snapshot_round_mismatch and self.snapshot.exposure_hash != digest({"excluded": sorted(excluded)}))):
+                raise BaselineError(
+                    Codes.STALE_CACHE,
+                    "Metric snapshot model/program/round/exposure changed",
+                    snapshot_model=self.snapshot.model_hash,
+                    model=model.model_hash,
+                    snapshot_program=self.snapshot.program_hash,
+                    program=program.recipe_hash,
+                    snapshot_round=self.snapshot.round_index,
+                    round=round_index,
+                    snapshot_exposure=self.snapshot.exposure_hash,
+                    exposure=digest({"excluded": sorted(excluded)}),
+                    allow_round_mismatch=self.allow_snapshot_round_mismatch,
+                )
         quality = replace(self.quality, excluded_ids=tuple(sorted(excluded)))
-        context_view = SnapshotView(self.view, self.snapshot) if self.snapshot is not None else self.view
+        context_view = (SnapshotView(self.view, self.snapshot,
+                                     allow_model_mismatch=self.allow_snapshot_round_mismatch)
+                        if self.snapshot is not None else self.view)
         return ExecutionContext(
             view=context_view,
             quality=quality,
@@ -450,18 +466,21 @@ def build_v1_runner(
     history=None,
     refresh_records=None,
     initial_metric_snapshot=None,
+    refresh=True,
 ):
     selector = ProgramSelector(context_for_round)
     trainer = BackendTrainer(backend=backend, config=config, records=records, output=output)
-    refresher = RefreshAdapter(
-        service=refresh_service,
-        records=refresh_records if refresh_records is not None else records,
-        history=history,
-        model_ref_for=model_ref_for,
-        feedback_ref=feedback_ref,
-        program_hash=program.recipe_hash,
-        initial_snapshot=initial_metric_snapshot or getattr(context_for_round, "snapshot", None),
-    )
+    refresher = None
+    if refresh:
+        refresher = RefreshAdapter(
+            service=refresh_service,
+            records=refresh_records if refresh_records is not None else records,
+            history=history,
+            model_ref_for=model_ref_for,
+            feedback_ref=feedback_ref,
+            program_hash=program.recipe_hash,
+            initial_snapshot=initial_metric_snapshot or getattr(context_for_round, "snapshot", None),
+        )
     return V1Runner(
         program=program,
         skill_catalog=skill_catalog,
@@ -474,4 +493,14 @@ def build_v1_runner(
         initial_model_ref=initial_model_ref,
         initial_model_hash=initial_model_hash,
         resume=resume,
+        refresh=refresh,
+        initial_metric_snapshot=initial_metric_snapshot or getattr(context_for_round, "snapshot", None),
     )
+
+
+def build_v0_runner(**kwargs):
+    """V0 is the same fixed-program/training loop with no refresh stage."""
+    kwargs["refresh"] = False
+    if kwargs.get("initial_metric_snapshot") is None:
+        raise BaselineError(Codes.BLOCKED_RESOURCE, "V0 requires the initial frozen MetricSnapshot")
+    return build_v1_runner(**kwargs)

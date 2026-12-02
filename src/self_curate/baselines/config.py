@@ -41,6 +41,7 @@ OPTIONAL_NULLS = {
     "data.pool_manifest",
     "data.final_benchmarks",
     "budget.search_total_train_tokens",
+    "budget.search_full_evaluations",
     "methods.less.checkpoints",
     "methods.autoselection_k.sae_path",
     "methods.autoselection_k.controller_model_id",
@@ -232,6 +233,11 @@ def blocking_nulls(config, *, method=None, sections=None) -> list[dict]:
                 continue
         if path in lora_only and finetuning == "full":
             continue
+        # Epoch-based UDS does not require an invented Random token budget.
+        if method == "uds" and not config["methods"]["uds"].get("token_budget_gate", False):
+            if path in ("budget.online_reference_receipt", "methods.uds.response_token_budget",
+                        "methods.uds.save_at_token_fractions"):
+                continue
         if path == "budget.online_reference_receipt":
             # Only dynamic (B-track) methods need the measured Random-static
             # reference. A static selection must not be blocked by it.
