@@ -31,6 +31,7 @@ AutoSelection 两次评价使用 `n_lhs_seeds=1`，尽量覆盖 warmup+后续搜
 | TACO | https://huggingface.co/datasets/BAAI/TACO | 复用锁定 train 原始资产；不得拿 test 做开发 |
 | TACO checker | https://github.com/FlagOpen/TACO | 复用旧实验实际固定的 checker commit 与容器，不能直接切最新 |
 | AutoSelection | https://github.com/w253/AutoSelection | 按 `configs/baselines/autoselection_upstream.lock.json` 获取、校验，不替换成简化搜索 |
+| AutoSelection SAE | https://huggingface.co/gzxiong/sae-qwen3-4b | 本次短测指定 RAGLens 的第 22 层（论文记作 `layers.22`）。下载并验收后使用，记录 SAE 仓库 commit 和权重 SHA256 |
 | trak | https://github.com/MadryLab/trak | 使用锁定环境版本，核验 projector 可用；不得静默换成 CountSketch |
 
 旧 Qwen3.5-9B 可保留，但不用于本次训练。旧数据的下载资产可复用；旧 9B tokenizer/template/EOT 生成的 tokenized pool、长度、梯度和特征缓存不能直接给 Qwen3-4B 使用。
@@ -145,6 +146,12 @@ python -m self_curate.experiments.ordinary run --plan "$RUN/uds-plan/plan.json" 
 plan 审核只能包含 coding、taco_dev Initial、一个 UDS 作业及两个 epoch 的 dev；不能出现正式 Coding benchmark 或其它方法。Initial dev 是该小链路自身预检，不是重跑完整 EXP001。验证选中-only loss、每步队列、尾批、训练更新、epoch2接续、cost和checkpoint；至少在匹配 checkpoint 上验证一次恢复，不重复累计曝光和费用。
 
 ### AutoSelection 两次完整评价
+
+本次使用 [RAGLens 发布的 Qwen3-4B SAE](https://huggingface.co/gzxiong/sae-qwen3-4b) 第 22 层权重。以发布仓库实际文件为准定位权重，不假定子目录名。AutoSelection 原文发布的 Qwen2.5/Llama SAE 对应不同模型，本次不可替用。
+
+1. 核对 SAE 对应的基座权重与本轮锁定的 `Qwen/Qwen3-4B` revision，确认第 22 层的实际 hook、输入归一化和编码规则。用相同激活对照发布方编码与项目 MONA 加载路径，检查稀疏特征索引及强度。只通过加载或张量形状检查不足以验收。
+2. 用一小批真实 Coding 样本跑通激活提取、SAE 编码、MONA 打分和子集状态，保存基座与 SAE 身份及检查结果。通过后用同一套冻结的模型与 SAE 编码候选池和独立的训练来源目标样本，构建 Coding 目标向量。最终 benchmark 不进入目标样本或搜索。
+3. 继续原定 5% 选集和两次候选 SFT＋dev 评价，报告注明使用 RAGLens SAE 的 Qwen3-4B 迁移短测。如果基座来源、hook 或编码对照无法核实，报告具体阻断项，其他独立方法照常执行。
 
 使用前述独立 `baseline-auto.json/ordinary-auto.json`。完整上游算子需要真实特征和资产（quality/IFD/varentropy/SAE/MONA等）；`features` CLI 只能生成其中一部分，不能用它冒充齐全。按锁定上游的生产器准备并绑定完整特征文件，逐项检查实际 ID、pool、模型、checksum 和缺失情况。不能填0.5、fixture_dev或合成 sae_topk。缺资产时报告具体算子/生产器阻断，不能静默退化为只测truncate/dedup并宣布原方法通过。
 
