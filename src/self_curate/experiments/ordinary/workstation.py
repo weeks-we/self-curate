@@ -5,7 +5,7 @@ from pathlib import Path
 from .common import read,write,rows,jsonl,sha,digest
 
 
-def cache_evalplus(storage):
+def cache_evalplus(storage,keys=None):
     """Download the installed pinned EvalPlus release, not its simplified HF mirror."""
     from evalplus.data.humaneval import _ready_human_eval_plus_path
     from evalplus.data.mbpp import _ready_mbpp_plus_path
@@ -13,6 +13,7 @@ def cache_evalplus(storage):
     result={}
     import shutil,gzip
     for key,loader in [('humaneval_plus',_ready_human_eval_plus_path),('mbpp_plus',_ready_mbpp_plus_path)]:
+        if keys is not None and key not in keys:continue
         source=Path(loader());target=root/(key+'.jsonl')
         opener=gzip.open if source.suffix=='.gz' else open
         with opener(source,'rt',encoding='utf-8') as stream:
@@ -23,7 +24,11 @@ def cache_evalplus(storage):
             if list(rows(target))!=values:raise ValueError('Existing EvalPlus release changed')
         else:jsonl(target,values)
         result[key]={'path':str(target.resolve()),'sha256':sha(target),'count':len(values)}
-    write(root/'manifest.json',result)
+    manifest=root/'manifest.json'
+    prior=read(manifest) if manifest.is_file() else {}
+    for key,value in result.items():
+        if key in prior and prior[key]!=value:raise ValueError('Existing EvalPlus manifest changed: '+key)
+    write(manifest,{**prior,**result})
     return result
 
 

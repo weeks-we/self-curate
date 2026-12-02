@@ -258,6 +258,8 @@ def execute(plan_file,backend,output,*,resume=False,gradient_smoke=False):
                 backend.verify_model(reference['scoring_reference'])
                 from .nice_optimizer import verify
                 verify(reference['scoring_optimizer'],reference['scoring_reference']['identity'],data_sha256=sha(root/'warmup/data.jsonl'),config_hash=reference['config_hash'])
+            from .checkpoint_selection import nice as select_final_checkpoints
+            select_final_checkpoints(plan,backend,root,state,root/'state.json')
             saved_cost=read(root/'cost-summary.json')
             if summarize(plan,state,root,persist=False)!=saved_cost:raise ValueError('NICE costs changed')
             if read(root/'complete.json')['plan_hash']!=plan['plan_hash']:raise ValueError('NICE completion identity changed')
@@ -350,10 +352,12 @@ def execute(plan_file,backend,output,*,resume=False,gradient_smoke=False):
                                     result=evaluate_tasks(backend,cfg,model,plan['tasks'],folder/'taco_dev')
                             else:result=backend.evaluate(job,cfg,model,benchmark,folder,resume=resume)
                             saved.setdefault('evaluations',{})[eval_key]=result;write(root/'state.json',state)
+        from .checkpoint_selection import nice as select_final_checkpoints
+        select_final_checkpoints(plan,backend,root,state,root/'state.json')
         costs=report(plan,state,root)
         completion={'plan_hash':plan['plan_hash'],'branches':4,'training_checkpoints':12,
               'evaluation_results':12*(1+len(plan['nice']['evaluation']['benchmarks'])),'optimizer_steps_per_branch':checkpoint_steps[-1],
-              'checkpoint_steps':checkpoint_steps,'cost_summary_sha256':sha(root/'cost-summary.json'),
+              'checkpoint_steps':checkpoint_steps,'cost_summary_sha256':sha(root/'cost-summary.json'),'checkpoint_selection':state.get('checkpoint_selection'),
               'training_and_scoring_gpu_hours':costs['training_and_scoring_gpu_hours'],'same_task_validation_is_diagnostic':True,'synthetic':plan['synthetic']}
         validate_completion(plan,state,completion)
         write(root/'complete.json',completion)
@@ -395,6 +399,7 @@ def report(plan,state,root):
             cost=stage['model'].get('training_cost',{})
             base={'branch':key,'group':branch['group'],'learning_rate':branch['learning_rate'],'checkpoint':'progress-'+str(i),'global_step':stage.get('global_step'),
                   'progress':stage.get('progress'),'model_identity':stage['model']['identity'],
+                  'retained_final_checkpoint':(i==len(branch['model']['epoch_checkpoints']) and key in state['checkpoint_selection']['kept_branches']) if state.get('checkpoint_selection') else None,
                   'synthetic':plan['synthetic'],'unique_examples':state['selections'][branch['group']]['count'],**cost}
             if base['unique_examples']!=plan['nice']['select_per_group']:raise ValueError('NICE subset count mismatch')
             if not stage.get('synthetic') and 'global_step' in cost and cost['global_step']!=stage.get('global_step'):

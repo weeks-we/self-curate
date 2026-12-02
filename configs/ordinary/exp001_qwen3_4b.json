@@ -316,9 +316,11 @@
     "checkpoint_cleanup": {
       "enabled": true,
       "after": "all_branch_evaluations_verified",
-      "preserve": "last_checkpoint_and_all_results_costs_identity_state_receipts",
-      "recoverability": "validated_receipt_skips_completed_branch_last_checkpoint_remains_loadable",
-      "preserve_last": true
+      "preserve": "best_lr_last_checkpoint_per_domain_method_and_max_high_low_gap_lr_pair_for_nice_all_results_receipts",
+      "recoverability": "selection_and_retirement_receipts_validate_completed_pruned_branches_without_retraining",
+      "preserve_last": true,
+      "final_lr_retention": "best_domain_macro_mean",
+      "nice_final_lr_retention": "largest_high_minus_low_macro_mean"
     },
     "initial_evaluation_order": "before_any_formal_training",
     "initial_replicas": 8,

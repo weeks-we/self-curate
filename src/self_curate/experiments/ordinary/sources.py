@@ -53,6 +53,11 @@ def download(lock, storage, *, include_models=False, bindings_output=None):
             continue
         if spec['kind'] == 'git':
             folder = root/'graders'/name
+            from .preparation_check import source_problem
+            if folder.exists() and source_problem(spec,folder):
+                # Never repair/checkout over the previous experiment's working tree.
+                folder=root/'graders'/(name+'-'+spec['revision'])
+                if folder.exists() and source_problem(spec,folder):raise ValueError('Incomplete recovery checkout; preserve it and choose new storage: '+str(folder))
             if not folder.exists():
                 folder.parent.mkdir(parents=True, exist_ok=True)
                 folder.mkdir()
@@ -65,10 +70,14 @@ def download(lock, storage, *, include_models=False, bindings_output=None):
             commit = subprocess.check_output(['git','-C',str(folder),'rev-parse','HEAD'],text=True).strip()
             if commit != spec['revision']:
                 raise ValueError('Grader checkout mismatch: '+name)
+            if source_problem(spec,folder):raise ValueError('Incomplete grader checkout: '+name)
             results[name] = str(folder.resolve())
         else:
             path = snapshot_download(spec['repo'], repo_type=spec['kind'], revision=spec['revision'],
                                      cache_dir=root/'hf', allow_patterns=spec.get('allow_patterns'))
+            from .preparation_check import source_problem
+            problem=source_problem(spec,path)
+            if problem:raise ValueError('Incomplete HF snapshot '+name+': '+problem+'; source='+spec.get('url',spec['repo']))
             results[name] = str(Path(path).resolve())
     target=Path(bindings_output) if bindings_output else root/'source-bindings.json'
     value={'lock_hash':lock['lock_hash'],'paths':results}

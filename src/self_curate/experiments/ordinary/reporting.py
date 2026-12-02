@@ -33,6 +33,7 @@ def publish(output, plan, state):
             base={'job':job['job_id'],'domain':job['domain'],'method':job['method'],
                 'learning_rate':job.get('learning_rate'),'configured_epochs':job.get('epochs',plan['config']['training']['epochs']),
                 'is_primary':initial or stage_index==len(stage_names)-1,
+                'retained_final_checkpoint':(not initial and stage_index==len(stage_names)-1 and job['job_id'] in state['checkpoint_selection']['kept_branches']) if state.get('checkpoint_selection') else None,
                 'checkpoint':stage,'model_identity':model['identity'],'synthetic':model.get('synthetic',False),
                 'unique_examples':job['count'],
                 'planned_sample_exposures':0 if initial else (job['count']*epoch_number if epoch_number is not None else None),

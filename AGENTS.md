@@ -83,3 +83,6 @@ Real full-SFT/FSDP2/optimizer-resume/vLLM/official-container acceptance remains 
 ## 2026-12-01 active EXP001 rerun override
 
 For the NEW rerun, use docs/HANDOFF_EXP001_QWEN3_4B_ZH.md and configs/ordinary/exp001_qwen3_4b{,_nice}.json, sources_qwen3_4b.json. Original Qwen3-4B non-thinking; WD0.01; original LR/seed/epochs/global32/max8192; ordinary explicit six-lane [1,1,2,2,1,1] layout (single-GPU and two-GPU FSDP2, global32; benchmark layout before approval); final checkpoint retained. Eleven benchmarks: remove HumanEval+/MATH500/IFEval, add HMMT Feb2026 and explicitly adapted IFScale (no external coherence judge/retry), no LCB Pro. Legacy 9B configs/runs retain their original meaning and must not be overwritten. Only this explicit profile opts into the rerun.
+
+
+2026-12-02 NEW Qwen3-4B rerun retention override: ordinary final epoch checkpoints are paired by domain/method across LRs; keep the higher equal-benchmark-primary macro mean (tie lower LR). NICE keep the same-LR high/low final pair with largest signed high-minus-low mean gap over formal coding benchmarks, excluding diagnostic. Preserve all results and publish selection/retirement receipts; initial evaluation still completes before SFT. Final 15 ordinary + 2 NICE subset checkpoints, plus separate warmup. This is storage selection only, not a change to all-node reporting or legacy runs.

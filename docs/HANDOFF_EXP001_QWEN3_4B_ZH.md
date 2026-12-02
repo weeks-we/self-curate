@@ -41,7 +41,7 @@
 | Random10/20/30 | 各2epoch；不加Random50 |
 | 每领域/每LR组内顺序 | Random10→20→30→5→Full |
 | 测评/报告 | 每个保存epoch均测，不用benchmark选最优节点；最后epoch为primary |
-| 长期保留 | 每分支最后checkpoint完整保留，无重复final权重副本 |
+| 长期保留 | 普通同领域/方法两LR比较最后epoch主指标宏平均，保留胜者1份；NICE保留high−low宏平均差最大那档LR的high/low两份；详见§7 |
 
 共30个普通SFT分支、60个epoch节点、11组Initial + 220组节点测评 = 231组普通评估。
 旧结果只能作为历史参照，不替代新模型Initial。
@@ -124,7 +124,7 @@ python -m self_curate.experiments.ordinary download \
 
 同HF缓存/同git revision已存在时复用；不同revision的旧grader目录不可覆盖或checkout，另选资产目录后做显式路径绑定。
 新registry不含旧9B/3.5-4B/Llama模型，不重新下载它们。
-将已核验的旧EvalPlus缓存根目录写入**新**source-bindings的evalplus_root（读其manifest并校验MBPP+文件sha），不要重新生成/覆盖旧缓存。
+将已核验的旧EvalPlus缓存根目录写入**新**source-bindings的evalplus_root（读其manifest并校验MBPP+文件sha），不要重新生成/覆盖旧缓存。若旧缓存缺失或损坏，按§13下载到新缓存目录并绑定，不能跳过MBPP+增强测试。
 
 ```bash
 python -m self_curate.experiments.ordinary benchmarks \
@@ -214,12 +214,12 @@ python -m self_curate.experiments.ordinary run \
 
 ## 7. Checkpoint与恢复
 
-每个普通epoch都保存并测评；在该分支所有节点的结果、成本与权重身份通过后，清理中间checkpoint，**保留最后epoch完整checkpoint**。
-NICE保留最后progress=1.0节点；中间progress同样测完校验后清理。warmup最后checkpoint及命名Adam评分状态保留。
+每个普通epoch都保存并测评；在该分支所有节点的结果、成本与权重身份通过后，先清理中间checkpoint，暂留最后epoch。普通阶段全部分支测完后，按同领域、同方法配对两档LR：用最后epoch该领域各benchmark的主指标（0..1）等权平均，保留宏平均更高那档的最终完整checkpoint，另一档最终checkpoint再清理。平分保留较小LR=5e-6；任一分支缺评测/分数/回执或候选权重核验失败，不执行这一轮择优删除。最终3领域×5方法=15份普通checkpoint。
+NICE所有节点均测评；最后progress=1.0的三个正式coding benchmark主指标等权平均。对每档LR计算有方向差值 `high_mean - low_mean`（不是绝对值），保留差值最大的那档LR的high、low最终checkpoint配对，共2份；不跨LR各挑一个，不用taco_dev诊断选权重，不从中间节点挑。平分保留较小LR=5e-6；warmup最后checkpoint及命名Adam评分状态仍独立保留。
 失败不清理；原始模型永不清理；不保存额外重复final大副本。
 清理receipt记录被删与保留目录及hash；重启验证receipt后跳过完成分支，保留checkpoint缺失或被改必须拒绝。
 保留最后native checkpoint目前也保留optimizer/scheduler/RNG以维持完整身份和恢复能力；没有实现完工后瘦身，不要手动删状态造成identity失配。
-提前估计磁盘：30个普通+4个NICE最终全参native checkpoint加warmup，可能需要TB级空间；执行方用实际保存体积测算，不承诺只需几百GB。
+最终长期保留为15个普通+2个NICE子集checkpoint，另加warmup和原始基座。择优清理在各阶段全部分支完成后执行，阶段结束前会暂存两档LR的最终权重，因此磁盘峰值不能按17份估计；执行方用实际保存体积测算并预留空间。节省的是磁盘，并不减少训练显存。
 run/session UTC时间+短ID；恢复同run新增session，不覆盖旧日志。
 
 ## 8. 结果返回：紧凑且能诊断
@@ -263,7 +263,7 @@ IFScale另附50档均值/标准差，明确无coherence judge；HMMT注明33题�
 
 执行入口只使用本文件和四份profile：`configs/ordinary/exp001_qwen3_4b.json`、`configs/ordinary/exp001_qwen3_4b_nice.json`、`configs/ordinary/sources_qwen3_4b.json`、`configs/ordinary/environment_qwen3_4b.json`，不要启动旧9B交接或Coding短测/EOT重训交接。主模板 `approved=false`、GPU UUID及环境digest未填写是有意的：执行端完成真实预检后，在新运行目录复制配置并填真实值，再生成新plan。不得直接篡改冻结plan。
 
-- 普通实验：全参、完整输入8192、global32、seed42、LR5e-6/1e-5、weight_decay0.01；Random10→20→30→5→Full。epoch依次2/2/2/3/1，各LR独立从原始Qwen3-4B开始；每epoch测，保留最后epoch原生checkpoint。
+- 普通实验：全参、完整输入8192、global32、seed42、LR5e-6/1e-5、weight_decay0.01；Random10→20→30→5→Full。epoch依次2/2/2/3/1，各LR独立从原始Qwen3-4B开始；每epoch测，阶段末按§7在两LR之间择一保留最后epoch原生checkpoint。
 - 先完成全部11项Initial再训练。普通30分支/60节点/231组（含Initial）；随后NICE四分支/12节点/48组。NICE每分支为3节点×（3个coding benchmark+1个诊断）=12组，不是16组。
 - 正式NICE仅20题×20rollout=400；2题×1次仅是梯度probe，不改变正式计划。warmup数据/config身份必须由生产job传入worker核验；缺失或不一致直接拒绝。
 - 吞吐预检覆盖world_size=1和2：单卡micro/accum为4/8或2/16，双卡为4/4或2/8，全部global32。记录每卡峰值显存、有效token/s、步时和完整保存/恢复结果；现场选择后冻结配置，模板不表示已测得最优。
@@ -289,3 +289,70 @@ IFScale另附50档均值/标准差，明确无coherence judge；HMMT注明33题�
 5. 本轮重新生成tokenized缓存；新旧目录分开，不能只改缓存文件名后复用旧labels。训练保持完整输入8192上限，超长整条排除，不截掉EOS，不静默截断。
 
 此项检查失败不得开始正式SFT。Initial与训练节点测评复用同一模型原生chat template、non-thinking和已冻结停止协议，保留finish_reason/输出长度/截断/重复统计。原始数据、benchmark源和已验收镜像基础可以复用，但真实EOS监督证据与新模型环境smoke必须重新生成。
+
+
+## 13. 加载时检查全部旧资产和环境，缺失必须补齐（2026-12-02）
+
+“复用”不等于假定文件齐全。本轮 `download --include-models` 遍历**新source lock的全部来源**，不仅新模型/HMMT/IFScale；HF使用同一缓存及固定revision，已有文件复用，缺失文件由snapshot下载补齐。下载后检查声明的数据文件、模型config/tokenizer及权重分片。grader checkout核对revision及工作树；旧目录版本错误、缺文件或有修改时不覆盖，改用 `graders/<key>-<revision>` 下载干净副本。若该恢复目录也不完整，停止并保留现场，选择新的资产目录重新下载；不要删除旧目录或跳过检查。
+
+在§4下载完成后，对GPU和CPU grader的**各自实际执行环境**分别运行以下命令。两个容器都挂载同一资产路径和当前项目；不要在宿主机检查一次就当两个镜像通过：
+
+```bash
+python -m self_curate.experiments.ordinary preparation-check \
+  --lock "$PREP/source-lock.json" --bindings "$PREP/source-bindings.json" \
+  --environment configs/ordinary/environment_qwen3_4b.json --target gpu \
+  --output "$PREP/preparation-check-gpu.json"
+# 在实际CPU grader环境运行，参数路径保持相同：
+python -m self_curate.experiments.ordinary preparation-check \
+  --lock "$PREP/source-lock.json" --bindings "$PREP/source-bindings.json" \
+  --environment configs/ordinary/environment_qwen3_4b.json --target grader \
+  --output "$PREP/preparation-check-grader.json"
+```
+
+报告逐来源给出固定revision、实际路径、官方URL、缺失原因，并检查Python模块可发现性及Transformers版本。`ready=false`退出1；报告必须保留，补齐后重新检查并保存新回执。此检查是文件存在/revision/依赖发现门禁，**不替代**asset seal的checksum、Dockerfile实际import/pip check及freeze、真实tokenizer/GPU/checker smoke。网络失败、权限问题或损坏文件不能写成已补齐。
+
+- 原始数据/benchmark缺失：重新执行§4固定lock的download；必要时重做export、数学按比例50k抽样和benchmarks prepare，保留source sidecar和抽样证据。不能拿旧tokenized池顶替raw。
+- 旧镜像缺依赖或版本不符：在新派生环境安装相应依赖/构建新镜像，再实际import、pip check、freeze并重新smoke；不能只下载模型就忽略环境。依赖是Python/CUDA包时用对应官方包源，不虚构HF链接；不盲升CUDA/PyTorch/vLLM，不改旧镜像。
+- MBPP+增强测试缓存缺失/损坏：在含锁定EvalPlus实现的准备环境运行下面命令，写入新目录；随后校验manifest并重新prepare benchmark。HF镜像数据不能代替官方增强测试：
+
+```bash
+python -m self_curate.experiments.ordinary evalplus-cache \
+  --storage "$PREP/recovered-evalplus" --bindings "$PREP/source-bindings.json" --key mbpp_plus
+```
+
+该命令只更新本轮新bindings的evalplus_root，不覆盖旧缓存。已有完好缓存仍按§3直接复用。Numina原始数据和抽样、所有保留benchmark、grader与环境依赖都必须核对；并非只检查新增的两项benchmark。所有补下载在联网准备阶段完成，计算阶段保持离线。
+
+以下HF入口由本轮固定来源表生成；**下载必须使用sources_qwen3_4b.json里的revision**，不能追随网页main。Git checker/IFScale官方地址和固定revision同样在该表，不给IFScale编造HF题集：
+
+| 资产键 | HF仓库 | 官方入口 |
+|---|---|---|
+| taco_train | BAAI/TACO | https://huggingface.co/datasets/BAAI/TACO |
+| numina | project-numina/NuminaMath-1.5 | https://huggingface.co/datasets/project-numina/NuminaMath-1.5 |
+| personas_if | allenai/tulu-3-sft-personas-instruction-following | https://huggingface.co/datasets/allenai/tulu-3-sft-personas-instruction-following |
+| livecodebench | livecodebench/code_generation_lite | https://huggingface.co/datasets/livecodebench/code_generation_lite |
+| mbpp_plus | evalplus/mbppplus | https://huggingface.co/datasets/evalplus/mbppplus |
+| bigcodebench | bigcode/bigcodebench | https://huggingface.co/datasets/bigcode/bigcodebench |
+| aime25 | math-ai/aime25 | https://huggingface.co/datasets/math-ai/aime25 |
+| aime26 | math-ai/aime26 | https://huggingface.co/datasets/math-ai/aime26 |
+| olympiad | Hothan/OlympiadBench | https://huggingface.co/datasets/Hothan/OlympiadBench |
+| gsm_plus | qintongli/GSM-Plus | https://huggingface.co/datasets/qintongli/GSM-Plus |
+| ifbench | allenai/IFBench_test | https://huggingface.co/datasets/allenai/IFBench_test |
+| multi_if | facebook/Multi-IF | https://huggingface.co/datasets/facebook/Multi-IF |
+| taco_test | BAAI/TACO | https://huggingface.co/datasets/BAAI/TACO |
+| qwen3_4b | Qwen/Qwen3-4B | https://huggingface.co/Qwen/Qwen3-4B |
+| hmmt_feb_2026 | MathArena/hmmt_feb_2026 | https://huggingface.co/datasets/MathArena/hmmt_feb_2026 |
+
+
+2026-12-02本轮检查：`runs/qwen3-rerun-review/preparation-final-20261202-045911/results.json`，inventory/recovery/contracts/CLI/compile/diff/旧三配置检查共7项exit0。恢复下载为显式mock，覆盖缺文件补齐、模型缺分片、缺依赖/错误版本、旧git副本保护、MBPP-only缓存恢复及重复复用；实际固定HMMT/IFScale prepare回归通过。未下载真实模型/数据，未运行GPU或容器。
+
+
+## 14. 两档LR最终权重择优保留（2026-12-02用户确认）
+
+新增 `runtime.checkpoint_cleanup.final_lr_retention=best_domain_macro_mean` 和 `nice_final_lr_retention=largest_high_minus_low_macro_mean`，只在本轮新profile启用。所有LR/epoch结果仍完整报告，最后epoch仍是各分支primary；择优仅决定磁盘存档，不能把报告改成只展示胜者，也不能把按最终benchmark择优的权重宣称为独立验证胜者。训练轮次、学习率、Initial门禁和全部测评不变。
+
+普通阶段与NICE阶段分别在所有分支完成、生成服务退出后，先校验全部候选最终权重和结果，再发布 `checkpoint-selection.json`（规则、逐benchmark分数、宏平均/差值、胜者与模型身份）。删除前持久化授权；`checkpoint-retirement.json` 保留被删文件checksum和选择身份，状态记录新receipt hash。恢复依据选择和清理回执跳过被清理分支，不重新训练；胜者checkpoint缺失/被改、选择回执丢失/变化、完成运行的清理回执变化均拒绝。所有分数/成本/日志保留；CSV用 `retained_final_checkpoint` 标识是否仍保留该节点权重。
+
+缺少真实分数不得当0参与正式比较；synthetic mock若无分数，只用显式synthetic的确定性平分路径测试清理，不形成研究结论。旧9B配置没有这两个字段，沿用原行为。
+
+
+2026-12-02择优存档最终验收：`runs/qwen3-rerun-review/final-audit-20261202-051229/results.json` 八个统一检查全部exit0，另 `checkpoint-selection.log` 数值/实际CPU临时文件清理检查exit0。验证普通宏平均胜者、NICE差最大同LR配对、诊断排除、删除授权后中断恢复、不重复清理及缺评测拒绝；普通30分支/60节点/231组与NICE4分支/12节点/48组mock及恢复通过，旧ordinary smoke50项通过。全部本地CPU/mock，不是GPU验收。

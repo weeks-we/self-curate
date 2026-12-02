@@ -37,11 +37,20 @@ def main(argv=None):
     p=sub.add_parser('sample-math')
     p.add_argument('--raw',required=True);p.add_argument('--output',required=True)
     p.add_argument('--count',type=int,default=50000);p.add_argument('--seed',type=int,default=42)
+    sub.choices['evalplus-cache'].add_argument('--key',choices=('mbpp_plus','humaneval_plus'),action='append')
     sub.choices['download'].add_argument('--bindings-output')
     sub.choices['seal'].add_argument('--output')
     sub.choices['server-bindings'].add_argument('--asset-seal')
+    p=sub.add_parser('preparation-check')
+    for key in ('lock','bindings','environment','output'):p.add_argument('--'+key,required=True)
+    p.add_argument('--target',choices=('gpu','grader'),required=True)
     args=parser.parse_args(argv)
-    if args.command=='sample-math':
+    if args.command=='preparation-check':
+        from .preparation_check import check
+        value=check(args.lock,args.bindings,args.environment,args.target,args.output)
+        print({'ready':value['ready'],'report':args.output})
+        if not value['ready']:raise SystemExit(1)
+    elif args.command=='sample-math':
         from .stratified import sample
         result=sample(args.raw,args.output,count=args.count,seed=args.seed)
         print({'count':result['count'],'sampling_hash':result['sampling_hash']})
@@ -59,7 +68,7 @@ def main(argv=None):
         print(smoke(args.output))
     elif args.command=='evalplus-cache':
         from .workstation import cache_evalplus
-        cache_evalplus(args.storage)
+        cache_evalplus(args.storage,keys=args.key)
         value=read(args.bindings);value['evalplus_root']=str((Path(args.storage)/'evalplus').resolve());write(args.bindings,value)
     elif args.command=='seal':
         from .workstation import seal

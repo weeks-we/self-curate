@@ -177,6 +177,8 @@ def execute(plan_file,backend,*,resume=False):
                         write(state_file,state)
                 state['pending']=None
                 write(state_file,state)
+        from .checkpoint_selection import ordinary as select_final_checkpoints
+        select_final_checkpoints(value,backend,output,state,state_file)
         if value.get('nice_plan'):
             state['phase']='nice_coding';write(state_file,state)
             event(output,'experiment_phase',phase='nice_coding')
@@ -185,7 +187,7 @@ def execute(plan_file,backend,*,resume=False):
             nice_results=read(output/'nice/complete.json')
         completion={'plan_hash':value['plan_hash'],'backend':backend.kind,'jobs':len(value['jobs']),
             'results':state['completed'],'evaluation_results':sum(len(r.get('evaluations',{})) for r in state['completed'].values()),
-            'phase':'training_evaluation_complete','nice':nice_results,
+            'phase':'training_evaluation_complete','nice':nice_results,'checkpoint_selection':state.get('checkpoint_selection'),
             'execution_order':['initial','ordinary']+(['nice_coding'] if nice_results else [])+['label_publication']}
         incomplete=[key for key,row in state['completed'].items() if (row.get('model') or {}).get('budget_status')=='insufficient']
         if incomplete:

@@ -292,3 +292,13 @@ User authorized direct fixes after the read-only audit. New rerun defaults now e
 ## 2026-12-01 Qwen3-4B交付收尾
 
 正式EXP001 NICE强制20题×20rollout；warmup数据/config预期hash传到worker使用点并核验。完成态必须匹配完整选集、四分支、12节点和48评测keys及completion计数。成本CSV增加increment/cumulative GPU小时；权威汇总仍只取每分支最终累计。吞吐预检覆盖单/双卡global32。handoff增加明确启动核对及旧NICE不可用新格式直接恢复的边界。未启动真实训练、GPU、容器或API；未提交Git。实际本轮检查记录另附，不继承历史通过结论。
+
+
+## 2026-12-02 加载阶段资产/依赖补齐
+
+用户要求新模型/benchmark加载时核对全部保留资产和原环境。download继续遍历固定lock全来源，新增HF文件/权重分片完整性检查；脏/缺失/错误revision的旧git资产不覆盖，使用revision独立副本。新增preparation-check CLI发布来源URL/缺项及目标环境模块/Transformers检查，失败exit1；不能替代seal/import/GPU smoke。EvalPlus支持--key mbpp_plus在新目录恢复缺失缓存。handoff新增完整检查、补下载、依赖修复、官方HF入口及离线边界。未实际下载模型/数据，未启动GPU/容器，未提交Git。
+
+
+## 2026-12-02 最终checkpoint按两LR择优存档
+
+用户确认普通按同领域/方法最后epoch各benchmark主指标等权宏平均保留一个LR；NICE按最后节点high_mean-low_mean最大保留同LR配对，不含诊断。平分较小LR；阶段完整测完后择优清理，所有结果保留，selection/retirement回执先持久化，恢复不重训。最后15普通+2子集权重，warmup独立。新增checkpoint_selection生产模块，旧配置不启用。Initial仍先完成11项。未运行真实GPU/容器，未提交Git；本地实际检查证据另列。

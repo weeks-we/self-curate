@@ -437,3 +437,19 @@ Final audit-fix CPU evidence (2026-12-01): `runs/qwen3-rerun-review/final-audit-
 
 
 2026-12-01最终收尾检查：`runs/qwen3-rerun-review/final-audit-20261201-125137/results.json`，targeted、contracts、ordinary mock、NICE mock、legacy smoke、compileall、diff-check、旧三配置无差异共8个命令全部退出0。NICE mock新增完整分支/评测/选集/节点缺失拒绝、错误completion计数、MC=10拒绝及实际worker核验语句的数据/config错误绑定拒绝。ordinary mock 30分支/60节点/231组；NICE 4分支/12节点/48组；旧ordinary smoke 50项通过。本地CPU与synthetic/mock结果，不代表GPU/真实模型/容器已验收。首次新增检查的Python包上下文错误日志保留，最终重跑已通过。未启动正式实验或提交Git。
+
+
+## 2026-12-02 加载阶段资产/依赖补齐
+
+用户要求新模型/benchmark加载时核对全部保留资产和原环境。download继续遍历固定lock全来源，新增HF文件/权重分片完整性检查；脏/缺失/错误revision的旧git资产不覆盖，使用revision独立副本。新增preparation-check CLI发布来源URL/缺项及目标环境模块/Transformers检查，失败exit1；不能替代seal/import/GPU smoke。EvalPlus支持--key mbpp_plus在新目录恢复缺失缓存。handoff新增完整检查、补下载、依赖修复、官方HF入口及离线边界。未实际下载模型/数据，未启动GPU/容器，未提交Git。
+
+
+2026-12-02本轮检查：`runs/qwen3-rerun-review/preparation-final-20261202-045911/results.json`，inventory/recovery/contracts/CLI/compile/diff/旧三配置检查共7项exit0。恢复下载为显式mock，覆盖缺文件补齐、模型缺分片、缺依赖/错误版本、旧git副本保护、MBPP-only缓存恢复及重复复用；实际固定HMMT/IFScale prepare回归通过。未下载真实模型/数据，未运行GPU或容器。
+
+
+## 2026-12-02 最终checkpoint按两LR择优存档
+
+用户确认普通按同领域/方法最后epoch各benchmark主指标等权宏平均保留一个LR；NICE按最后节点high_mean-low_mean最大保留同LR配对，不含诊断。平分较小LR；阶段完整测完后择优清理，所有结果保留，selection/retirement回执先持久化，恢复不重训。最后15普通+2子集权重，warmup独立。新增checkpoint_selection生产模块，旧配置不启用。Initial仍先完成11项。未运行真实GPU/容器，未提交Git；本地实际检查证据另列。
+
+
+2026-12-02择优存档最终验收：`runs/qwen3-rerun-review/final-audit-20261202-051229/results.json` 八个统一检查全部exit0，另 `checkpoint-selection.log` 数值/实际CPU临时文件清理检查exit0。验证普通宏平均胜者、NICE差最大同LR配对、诊断排除、删除授权后中断恢复、不重复清理及缺评测拒绝；普通30分支/60节点/231组与NICE4分支/12节点/48组mock及恢复通过，旧ordinary smoke50项通过。全部本地CPU/mock，不是GPU验收。
