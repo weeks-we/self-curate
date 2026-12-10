@@ -717,6 +717,11 @@ class RoleTeam:
         backend,
         history_window=8,
         attempt_id=None,
+        tool_names=None,
+        context_token_budget=None,
+        token_counter=None,
+        context_policy=None,
+        tool_definitions=None,
     ):
         self._attach(
             RoleRuntime(
@@ -727,6 +732,11 @@ class RoleTeam:
                 backend=backend,
                 history_window=history_window,
                 attempt_id=attempt_id,
+                tool_names=tool_names,
+                context_token_budget=context_token_budget,
+                token_counter=token_counter,
+                context_policy=context_policy,
+                tool_definitions=tool_definitions,
             )
         )
 
@@ -735,6 +745,13 @@ class RoleTeam:
         self._lexec = ExecutionAgent(runtime)
         self._leval = EvaluationAgent(runtime)
         self._lopt = OptimizationAgent(runtime)
+
+    @classmethod
+    def from_runtime(cls, runtime):
+        require(isinstance(runtime, RoleRuntime), "Expected shared RoleRuntime")
+        team = cls.__new__(cls)
+        team._attach(runtime)
+        return team
 
     @property
     def runtime(self):
@@ -764,6 +781,8 @@ class RoleTeam:
         expected_attempt_id=None,
         expected_backend=None,
         expected_scope=None,
+        token_counter=None,
+        expected_context_policy=None,
     ):
         result = cls.__new__(cls)
         result._attach(
@@ -776,6 +795,8 @@ class RoleTeam:
                 expected_attempt_id=expected_attempt_id,
                 expected_backend=expected_backend,
                 expected_scope=expected_scope,
+                token_counter=token_counter,
+                expected_context_policy=expected_context_policy,
             )
         )
         return result

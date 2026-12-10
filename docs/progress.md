@@ -535,3 +535,79 @@ Final receipt refresh: runs/review-final-checks3.log (30/30 exit0), runs/review-
 
 
 2026-12-02: User-authorized live Go connectivity passed: model catalog and tiny DeepSeek/Haiku requests HTTP 200, both OK; usage reported billing_source=go and cost=0. Evidence: runs/go-connectivity-20261202-112440/results.json. Actual responses required conservative catalog multiplier reservation and nested usage.opencode preservation; adapters corrected. No selection/training or Claude CLI run.
+
+
+## 2026-12-06 EXP002 tri-role evidence chain
+
+Implemented the deterministic sample-flow/evidence layer (`src/self_curate/analysis/`) and wired it into the V3 local production bundle. `execute_program` traces now receive node-level ordered IDs, content/tokenization identities, exclusions, decision details and per-cell metric model/spec versions; publication uses atomic flow directories with checksums and resume/tamper checks. Lexec diagnostics, Leval's six-step investigation, NICE excluded-sample disclaimer, SFT analysis, Lopt report citation/program revision, bounded role tools, task states, server V3 preflight, and candidate-SFT exposure are connected.
+
+Evidence: `runs/tri-role-evidence8.log` (trace/query/tamper, Lexec shortfall, Leval denominator/truncation/coverage, NICE disclaimer, Lopt revision, tool isolation/budget, server gate), `runs/v3-evidence9.log` (actual V3 local 3x5 attempts, evidence paths, program hash change, resume), `runs/evidence-final-checks2.log` (31/31), `runs/evidence-verify-short.log` (9/9). All local CPU/mock/tiny; no GPU/API/real model. Pending formal parameters and server assets remain listed in docs/EXP002_EVIDENCE_ZH.md.
+
+
+Final tri-role acceptance refresh (2026-12-06): runs/evidence-final-checks5.log (32/32 exit0), runs/evidence-verify-short4.log (11/11 exit0), runs/tri-role-evidence13.log (sample flow/query/tamper, stepwise Lexec, Leval, NICE/SFT, Lopt citation/dry-run, tool isolation/budget, server gate), runs/v3-evidence9.log (V3 local 3x5, evidence paths, program revision, resume), runs/evidence-smoke-isolated.log (50/50), runs/evidence-smoke-base.log (exit1 smolagents dependency). All CPU/mock/synthetic; no GPU/API/model/container.
+
+
+Final tri-role refresh: runs/evidence-final-checks6.log (32/32 exit0), runs/evidence-verify-short5.log (11/11 exit0), runs/tri-role-evidence17.log, runs/v3-evidence10.log, runs/evidence-smoke-isolated-final.log (50/50 exit0), runs/evidence-smoke-base-final.log (exit1, smolagents missing). Checkpointed role history/task-state restore and dry-run identity are included. All CPU/mock; no real GPU/API/model/container.
+
+Latest tri-role closure: runs/evidence-final-checks7.log 32/32 exit0; runs/evidence-verify-short6.log 11/11 exit0; runs/v3-evidence11.log actual stepwise V3 with report-driven revision/resume; runs/tri-role-evidence17.log; runs/evidence-smoke-isolated-final.log 50/50 and base exit1 (smolagents). No real model/GPU/API evidence.
+
+Final evidence receipts: runs/evidence-final-checks8.log 32/32 exit0; runs/evidence-verify-short7.log 11/11 exit0; runs/v3-evidence12.log; runs/tri-role-evidence18.log; runs/evidence-smoke-isolated-final.log 50/50 exit0; runs/evidence-smoke-base-final.log exit1 (smolagents missing). CPU/mock only.
+
+Final receipt: runs/evidence-final-checks9.log (32/32 exit0), runs/evidence-verify-short7.log (11/11 exit0), runs/tri-role-evidence19.log, runs/v3-evidence12.log. No Git mutation.
+
+Latest rerun: runs/evidence-final-checks9.log 32/32; runs/evidence-verify-short8.log 11/11; runs/baseline-short-verification-20261206-212800/results.json; ordinary smoke isolated-final2 50/50 exit0, base-final2 exit1 smolagents missing. CPU/mock only.
+
+
+## 2026-12-06 EXP002 five-gap closure
+
+Implemented the separate server V3 preflight/run entry with a site factory
+contract, unified template+manual+protocol prompt composition with a prompt
+lock, real Lexec/Leval interactive sessions through the existing harness,
+model-driven Lopt `inner_revision` with citation/parent/budget validation, and
+full context budgeting with restore rebinding. Local acceptance:
+`runs/server-v3-harness25.log` (normal server entry, scripted HTTP tool round
+trips, manual identity, evidence-driven ranked program, resume, interruption
+recovery, missing-asset refusal), `runs/tri-role-evidence27.log` (flow/tamper,
+Lexec shortfall, Leval investigation, NICE disclaimer, Lopt invalid-response
+rejection, tool isolation/budget, context budget/restore), `runs/check_prompts.py`,
+`runs/v3-evidence19.log`, `runs/server-final-checks4.log` (33/33),
+`runs/server-verify-short4.log` (12/12, baseline
+`runs/baseline-short-verification-20261206-224708`). Ordinary smoke: base
+interpreter exit 1 (`smolagents` missing); CPU-deps environment exit 0 50/50
+(`runs/server-smoke-cpudeps.log`); 3.10 isolated environment exit 1 (cp312 jiter
+in vendored deps). No real model/GPU/API/container was used.
+
+
+## 2026-12-06 request budget/tool ledger/mode isolation
+
+Added per-request `TokenAccount` checks inside the real
+SmolSharedRoleClient/BoundedModel path, a single persistent `ToolBudget` shared by
+native and session tool calls, bounded tool-result persistence, and strict
+test-profile/formal-profile validation with resume profile locking. Targeted
+acceptance: `runs/budget-tools-modes7.log` (request-shape budgets, unified
+quota, failure/retry, resume/replay, multi-call recovery, synthetic gates,
+profile switch), `runs/native-tool-budget6.log` (real ToolCallingAgent native
+calls), `runs/context-harness4.log` (tool-observation growth refused before the
+second HTTP send), `runs/server-budget8.log` (same-run server evidence, context/
+tool receipts, test profile, resume/interruption). Regressions:
+`runs/final-budget4.log` 34/34, `runs/verify-budget4.log` 13/13, V3 local
+`runs/v3-budget3.log`, ordinary smoke CPU-deps 50/50
+(`runs/smoke-cpudeps-budget.log`); base smoke blocked by missing `smolagents`.
+
+
+2026-12-07: Fixed UDS _save_checkpoint override to match the pinned Trainer two-argument API (model, trial). Parent checkpoint save completes before per-rank selector state publication. CPU explicit-stub contract check runs/check_uds_save_signature.py passed, including internal save TypeError propagation without retry or state publication; check_uds_geometry.py and git diff --check passed. Local base interpreter lacks transformers; real HF checkpoint serialization and multi-rank FSDP2 restore remain server acceptance.
+
+
+
+## 2026-12-07 side-effect recovery and token exactness
+
+Implemented stable operation IDs and receipt-query recovery for side-effect
+tools, including running/not-executed/unknown/failed-confirmed/legacy states and
+explicit new operations. `LiveToolbox` persists operation identity before
+submission and reuses the same ID on resume. Token receipts now distinguish
+message/tool/protocol methods and exactness, with explicit tokenizer-failure
+fallback policy. Acceptance: `runs/side-effect-recovery9.log` (including
+service-executed/complete-unwritten execute_count=1 and fallback `exact=false`),
+`runs/budget-tools-modes10.log`, `runs/native-side-effect-final.log`,
+`runs/context-side-effect-final.log`, `runs/server-side-effect-final.log`, 35/35 final checks and
+14/14 short checks.

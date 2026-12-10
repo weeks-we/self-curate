@@ -108,7 +108,7 @@ def _roles(root,checks):
         client=SmolSharedRoleClient(model,endpoint=f'http://127.0.0.1:{server.server_port}/v1',model_id='synthetic',output=root/'roles',proxy_test=True,tools_by_role=tools,max_steps=3)
         runtime=RoleRuntime(client,model=model,session_id='cpu-smoke',backend='mock')
         for role in calls:
-            reply=runtime.generate(role,{'instruction':'Observe then return JSON.'},timeout_seconds=20)
+            reply=runtime.generate(role,{'instruction':'Observe then return JSON.'},timeout_seconds=90)
             if calls[role]!=1 or reply.content!={'ok':True} or reply.usage.agent_input_tokens!=20:
                 raise AssertionError('Tool calling / cost mismatch: '+role)
             if len(runtime.history(role))!=2:raise AssertionError('Role history isolation failed')

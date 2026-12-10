@@ -251,7 +251,7 @@ class PreparedSelection:
 
 
 def prepare_selection(
-    program, context, objective, *, backend, attempt_id, invocation_id
+    program, context, objective, *, backend, attempt_id, invocation_id, step_callback=None
 ):
     """Execute a single P1 candidate and emit an unvalued, untrained P0 bundle.
 
@@ -270,7 +270,7 @@ def prepare_selection(
     started = perf_counter()
     selection, error = None, None
     try:
-        selection = execute_program(program, context)
+        selection = execute_program(program, context, step_callback=step_callback)
     except ContractError as exc:
         error = exc.to_dict()
     elapsed = max(0.0, perf_counter() - started)
@@ -469,7 +469,7 @@ def _verify_preparation(
     fields(outcome, ("selection", "error"))
     selection, error = None, None
     try:
-        selection = execute_program(program, context)
+        selection = execute_program(program, context, step_callback=step_callback)
     except ContractError as exc:
         error = exc.to_dict()
     require(

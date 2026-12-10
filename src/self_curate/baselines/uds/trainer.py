@@ -230,8 +230,8 @@ def make_uds_trainer(base_trainer=None):
             except Exception:  # pragma: no cover
                 return 0
 
-        def _save_checkpoint(self, model, trial, metrics=None):
-            super()._save_checkpoint(model, trial, metrics)
+        def _save_checkpoint(self, model, trial):
+            super()._save_checkpoint(model, trial)
             from pathlib import Path
 
             from ..common import write_json

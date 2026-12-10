@@ -18,10 +18,19 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from self_curate.agents import RoleTeam, build_feedback, propose_program
+from self_curate.agents.context import ContextPolicy, TokenAccount, char_token_counter
+from self_curate.agents.tool_budget import ToolBudget
+from self_curate.agents.prompts import load_prompts
+from self_curate.analysis import (
+    EvidenceToolbox, LevalSession, LexecSession, LoptEvidenceRunner, LoptRevisionBlocked,
+    analyze_nice, analyze_sft, build_dev_report, build_flow, build_partial_flow,
+    evolve_program_from_report, load_flow, publish_flow, validate_report,
+)
 from self_curate.contracts import (
     ArtifactRef,
     ComputeCost,
     ConstraintResult,
+    ContractError,
     ObjectiveSpec,
     ResourceUsage,
     SkillValue,
@@ -31,12 +40,13 @@ from self_curate.contracts import (
 from self_curate.contracts.feedback import EditPolicy, ValidationRequest, ValidationResult
 from self_curate.contracts.program import parse_program
 from self_curate.data import MetricView
-from self_curate.experiments.ordinary.common import read, sha
+from self_curate.experiments.ordinary.common import read, sha, write
 from self_curate.experiments.ordinary.local_runtime import (
     LocalModelStore,
     LocalTinyBackend,
 )
 from self_curate.experiments.ordinary.v1_factory import BackendTrainer
+from self_curate.baselines.errors import BaselineError, Codes
 from self_curate.experiments.ordinary.v3_experiment import V3Protocol, V3Runner
 from self_curate.operators import BudgetPolicy, ExecutionContext, QualityPolicy, prepare_selection
 from self_curate.preparation.pool_m1 import FixtureTokenizationBackend, frozen_pool_to_records
@@ -46,17 +56,117 @@ SCHEMA = "exp002-v3-bundle-v1"
 
 
 class LocalRoleClient:
-    """Deterministic role client for local CPU assembly only."""
+    """Deterministic role client for local CPU assembly only.
+
+    It speaks the same interactive work schema as the production harness, but it
+    is an explicit test double: the server path injects a real shared role
+    client instead.  It never reads files, shell, Python or final benchmarks.
+    """
 
     synthetic = True
 
-    def __init__(self, model_ref):
+    def __init__(self, model_ref, *, toolbox=None):
         self.model_ref = model_ref
         self.calls = []
+        self.toolbox = toolbox
+
+    def _lexec(self, work):
+        node = work.get("node") or {}
+        observations = work.get("observations") or []
+        if node.get("duplicate_outputs"):
+            return {"action": "stop", "reason": "duplicate output IDs at " + str(node.get("node_id"))}
+        if observations:
+            return {"action": "continue"}
+        if node.get("exclusion_count") and "exclusion_reasons" in (work.get("tools") or ()):
+            return {"action": "diagnose", "tool": "exclusion_reasons",
+                    "request": {"node_id": node.get("node_id")}}
+        return {"action": "continue"}
+
+    def _leval(self, work):
+        observations = work.get("observations") or []
+        step = int(work.get("step") or 1)
+        if step == 1:
+            return {"action": "call", "tool": "evaluation_summary", "request": {},
+                    "reason": "validity and denominator"}
+        if step == 2:
+            return {"action": "call", "tool": "output_failures", "request": {},
+                    "reason": "output failure slice"}
+        return {"action": "final", "report": {
+            "observations": [
+                {"call": 0, "question": "Is the development evaluation valid and complete?",
+                 "conclusion": "validity checked from the code-owned report"},
+                {"call": 1, "question": "Are output failures concentrated enough to explain the change?",
+                 "conclusion": "output failure slice checked"},
+            ],
+            "hypotheses": [{
+                "hypothesis": "output failures may contribute to the observed change",
+                "support": "truncation/format slice",
+                "against": "single-run correlation; no intervention",
+            }],
+            "unresolved": [],
+            "recommended_changes": [{
+                "action": "review_selection_path", "field": "skills",
+                "reason": "controlled selection rerun needed", "requires_verification": True,
+            }],
+            "insufficient_evidence": False,
+        }}
+
+    def _lopt(self, work):
+        parent = work.get("parent_program")
+        if not parent:
+            raise ValueError("local Lopt role has no parent program")
+        report_hash = (work.get("evidence_report") or {}).get("report_hash")
+        citations = [row["id"] for row in (work.get("observations") or [])][:1]
+        raw = json.loads(json.dumps(parent))
+        changed = []
+        for node in raw["nodes"]:
+            if node["op"] == "SampleSelect" and node["params"].get("method") == "uniform":
+                node["params"]["method"] = "ranked"
+                changed.append(node["id"])
+                break
+        if changed:
+            raw["program_id"] = "local-evidence-" + digest({"parent": parent.get("program_id"),
+                                                            "report": report_hash})[:16]
+            raw["parent_id"] = parent["program_id"]
+            return {
+                "task": "inner_revision",
+                "parent_program_id": parent["program_id"],
+                "parent_recipe_hash": (work.get("parent_recipe_hash")),
+                "program": raw,
+                "change_summary": "rank the SampleSelect node instead of uniform sampling",
+                "hypothesis": "ranking should change the next batch composition",
+                "cited_feedback_id": report_hash,
+                "cited_report_hash": report_hash,
+                "cited_observation_ids": citations,
+                "expected_flow_change": "SampleSelect emits ranked rather than uniform IDs",
+                "validation_metric": work.get("validation_metric") or "selection_dev",
+                "no_change": False,
+            }
+        return {
+            "task": "inner_revision",
+            "parent_program_id": parent["program_id"],
+            "parent_recipe_hash": work.get("parent_recipe_hash"),
+            "program": parent,
+            "change_summary": "no evidence-backed change",
+            "hypothesis": "current program remains appropriate",
+            "cited_feedback_id": report_hash,
+            "cited_report_hash": report_hash,
+            "cited_observation_ids": citations,
+            "expected_flow_change": "none",
+            "validation_metric": work.get("validation_metric") or "selection_dev",
+            "no_change": True,
+        }
 
     def generate_json(self, *, role, system_prompt, payload, timeout_seconds):
         self.calls.append(role)
         work = payload.get("work") or {}
+        kind = work.get("kind")
+        if kind == "lexec_interactive":
+            return {"content": self._lexec(work)}
+        if kind == "leval_interactive":
+            return {"content": self._leval(work)}
+        if kind == "lopt_inner_revision":
+            return {"content": self._lopt(work)}
         if role == "lexec":
             return {"content": {"action": "execute", "program_hash": work.get("program_hash"),
                                 "context_hash": work.get("context_hash")}}
@@ -81,14 +191,59 @@ class LocalValidator:
     synthetic = True
     backend = "mock"
 
-    def __init__(self, *, skills, objective):
+    def __init__(self, *, skills, objective, candidate_trainer=None, model_ref=None,
+                 round_index=None, attempt=None, output=None, inner_mode="candidate_sft",
+                 resume=False):
         self.skills = tuple(skills)
         self.objective = objective
         self.calls = []
+        self.last_report = None
+        self.last_exposure = None
+        self.candidate_trainer = candidate_trainer
+        self.model_ref = model_ref
+        self.round_index = round_index
+        self.attempt = attempt
+        self.output = output
+        self.inner_mode = inner_mode
+        self.resume = bool(resume)
 
     def evaluate(self, request):
         self.calls.append(request)
+        trained = None
+        if self.inner_mode == "candidate_sft" and self.candidate_trainer is not None:
+            candidate_output = Path(self.output) / "candidate-sft" / f"attempt-{self.attempt}"
+            trained = self.candidate_trainer(
+                model_ref=self.model_ref, ids=tuple(request.batch.training_order),
+                round_index=self.round_index,
+                output=candidate_output,
+                training_order=tuple(request.batch.training_order),
+                batch_manifest=request.batch.to_dict(),
+                resume=bool(self.resume and candidate_output.exists()),
+            )
+            self.last_exposure = {
+                "available": True, "kind": "candidate_sft",
+                "ids": list(request.batch.training_order),
+                "selection_hash": request.batch.batch_id,
+                "model_before": self.model_ref.get("identity") if isinstance(self.model_ref, dict) else self.model_ref,
+                "model_after": trained.get("model_hash"),
+                "cost_receipt": trained.get("cost_receipt"),
+                "cost_receipt_hash": trained.get("cost_receipt_hash"),
+            }
         value = 0.5 + int(digest({"batch": request.batch.batch_id, "model": request.model_ref.model_hash})[:8], 16) / 2**32 / 10
+        tasks = []
+        for index, task_id in enumerate(request.batch.training_order):
+            tasks.append({
+                "task_id": task_id,
+                "skills": [self.skills[index % len(self.skills)]],
+                "passed": bool(int(digest({"batch": request.batch.batch_id, "task": task_id})[:2], 16) % 3),
+                "output_tokens": 32, "max_tokens": 32,
+                "truncated": index == 0,
+                "empty": False, "format_error": False, "score": value,
+            })
+        self.last_report = build_dev_report(
+            model_hash=(trained or {}).get("model_hash") or request.model_ref.model_hash,
+            benchmark="selection_dev", tasks=tasks,
+        )
         return ValidationResult(
             "local-validation-" + digest(request.to_dict()),
             request.request_hash,
@@ -104,17 +259,52 @@ class LocalValidator:
 
 
 class LocalPolicy:
-    """Use the actual Lopt proposal function, falling back to the parent on a block."""
+    """Use the actual Lopt task path; local fallback is an explicit test double."""
 
-    def __init__(self, program, *, edit_policy, skills):
+    def __init__(self, program, *, edit_policy, skills, runtime_builder=None, strict=False):
         self.program = program
         self.edit_policy = edit_policy
         self.skills = tuple(skills)
+        self.runtime_builder = runtime_builder
+        self.strict = bool(strict)
         self.last_request = None
         self.last_result = None
+        self.report = None
+        self.last_report = None
+        self.last_flow = None
+        self.evidence_result = None
+        self.evidence_error = None
 
     def __call__(self, *, model_ref, round_index, history, skills):
+        if self.report is not None and self.last_flow is not None and self.runtime_builder is not None:
+            try:
+                runtime = self.runtime_builder(model_ref, round_index)
+                evidence = LoptEvidenceRunner(
+                    runtime, parent_program=self.program, report=self.report,
+                    flow=self.last_flow, skills=self.skills, edit_policy=self.edit_policy,
+                    max_attempts=self.edit_policy.max_model_attempts,
+                    validation_metric="selection_dev",
+                ).propose()
+                self.evidence_result = evidence
+                self.evidence_error = None
+                self.program = evidence["program"]
+                return {"program": evidence["program"],
+                        "focus": (tuple(skills) if round_index > 1 else None),
+                        "evidence_program": evidence, "final_benchmark_visible": False}
+            except Exception as exc:
+                # The local bundle records the failed evidence consumption; the
+                # server policy is strict and refuses to synthesize a revision.
+                self.evidence_error = {"type": type(exc).__name__, "message": str(exc)}
+                if self.strict:
+                    raise
         program = self.program
+        if self.report is not None:
+            evidence = evolve_program_from_report(program, self.report, skills=self.skills)
+            if evidence is not None:
+                self.evidence_result = evidence
+                return {"program": evidence["program"],
+                        "focus": (tuple(skills) if round_index > 1 else None),
+                        "evidence_program": evidence, "final_benchmark_visible": False}
         if self.last_request is not None and self.last_result is not None:
             try:
                 feedback = build_feedback(self.last_request, self.last_result, memory_namespace="v3-leval")
@@ -172,10 +362,20 @@ class LocalAcceptance:
                 weights_hash=trained["model_hash"], tokenizer=runtime.model_ref.tokenizer,
                 parameterization="full",
             )
+            if trained.get("model_ref", {}).get("base_path"):
+                runtime.store.register(runtime.current_model_ref.model_hash,
+                                       trained["model_ref"]["base_path"])
         return {"outcome": "accept" if accept else "reject",
                 "evidence": {"before": before, "after": after, "threshold": threshold,
                              "dev_count": self.dev_count, "synthetic": True},
                 "reason": "local deterministic threshold acceptance"}
+
+
+class _EmptyBatch:
+    def __init__(self, batch_id):
+        self.batch_id = str(batch_id)
+        self.training_order = ()
+        self.selection_order = ()
 
 
 class V3BundleRuntime:
@@ -217,12 +417,31 @@ class V3BundleRuntime:
         }
         self.initial_hash = self.model_ref.model_hash
         self.budget = BudgetPolicy(**bundle["budget"])
+        self.quality = QualityPolicy()
         self.objective = ObjectiveSpec(
             "exp002-v3-local", tuple(SkillWeight(s, 1.0 / len(self.skills)) for s in self.skills),
             (), ArtifactRef("mock://exp002-v3/estimator", "a" * 64),
             ArtifactRef("mock://exp002-v3/acceptance", "b" * 64),
         )
         self.edit_policy = EditPolicy(0.125, 0.01, 0.99, 1, 4, 128, 2, 30)
+        self.context_policy = ContextPolicy(
+            limit=int(bundle.get("context_tokens", 8192)),
+            output_reserve=int(bundle.get("context_output_reserve", 1024)),
+            margin_tokens=int(bundle.get("context_margin", 64)),
+        )
+        self.token_counter = char_token_counter
+        self.prompts = load_prompts(bundle.get("prompts") or Path(__file__).resolve().parents[4] / "configs" / "ordinary" / "prompts")
+        self.prompt_hashes = {role: prompt.prompt_hash for role, prompt in self.prompts.items()}
+        self.run_profile = {
+            "schema": "exp002-run-profile-v1",
+            "profile": "local_tiny",
+            "synthetic": True,
+            "model_hash": self.model_ref.model_hash,
+            "tokenizer_hash": getattr(self.model_ref.tokenizer, "tokenizer_hash", None),
+            "prompt_hashes": self.prompt_hashes,
+            "bundle_hash": digest(bundle),
+            "context_policy": self.context_policy.to_dict(),
+        }
         self.protocol = V3Protocol(
             rounds=3,
             round_budgets=tuple(int(v) for v in bundle["round_budgets"]),
@@ -233,7 +452,9 @@ class V3BundleRuntime:
             dev_count=int(bundle["dev_count"]),
             improvement_threshold=float(bundle["improvement_threshold"]),
         )
-        self.policy = LocalPolicy(self.program, edit_policy=self.edit_policy, skills=self.skills)
+        self.policy = LocalPolicy(self.program, edit_policy=self.edit_policy, skills=self.skills,
+                                  runtime_builder=self._policy_runtime,
+                                  strict=bool(bundle.get("strict_evidence", False)))
         self.refresh = LocalRefresh(records=self.records, skills=self.skills)
         self.acceptance = LocalAcceptance(threshold=self.protocol.improvement_threshold,
                                           dev_count=self.protocol.dev_count)
@@ -241,6 +462,24 @@ class V3BundleRuntime:
         self.trainer = BackendTrainer(backend=self.backend, config=config,
                                       records=rows, output=self.output)
         self.records_by_id = {row["id"]: row for row in rows}
+
+    def _tool_definitions(self):
+        return {
+            role: [{"name": name, "description": "Deterministic EXP002 evidence query: " + name,
+                    "inputs": {"request": {"type": "string"}}}
+                   for name in names]
+            for role, names in EvidenceToolbox.NAMES.items()
+        }
+
+    def _policy_runtime(self, model_ref, round_index):
+        client = LocalRoleClient(model_ref)
+        team = RoleTeam(
+            client, model=model_ref, session_id=f"v3-policy-r{round_index}",
+            prompts=self.prompts, backend="mock",
+            tool_names={}, context_policy=self.context_policy,
+            token_counter=self.token_counter, tool_definitions={},
+        )
+        return team.runtime
 
     def _context(self, *, round_index, model_ref, excluded_ids, quota):
         view = MetricView(tuple(r for r in self.records if r.data_id not in set(excluded_ids)))
@@ -252,26 +491,137 @@ class V3BundleRuntime:
     def inner_factory(self, *, program, context, round_index, attempt, excluded_ids, quota):
         ctx = self._context(round_index=round_index, model_ref=self.current_model_ref,
                             excluded_ids=excluded_ids, quota=quota)
+        partial_execution = digest({"program": program.recipe_hash, "context": ctx.context_hash,
+                                    "round": round_index, "attempt": attempt})
+
+        def partial_toolbox(traces):
+            partial = build_partial_flow(
+                traces=traces, view=ctx.view, run_id=f"v3-r{round_index}-a{attempt}",
+                program_hash=program.recipe_hash, execution_hash=partial_execution,
+                outer_round=round_index, inner_attempt=attempt,
+                base_model=self.initial_hash, reference_model=self.current_model_ref.model_hash,
+            )
+            return EvidenceToolbox(
+                flow=partial, view=ctx.view, batch=_EmptyBatch(partial["batch_id"]),
+                output=None, max_calls_per_role=32, max_result_chars=6000,
+            )
+
+        client = LocalRoleClient(self.current_model_ref)
+        execution_team = RoleTeam(
+            client, model=self.current_model_ref, session_id=f"v3-r{round_index}-a{attempt}-exec",
+            attempt_id=f"v3-r{round_index}-a{attempt}", prompts=self.prompts, backend="mock",
+            tool_names=EvidenceToolbox.NAMES, context_policy=self.context_policy,
+            token_counter=self.token_counter, tool_definitions=self._tool_definitions(),
+        )
+        lexec_session = LexecSession(
+            execution_team.runtime, toolbox_factory=partial_toolbox,
+            max_model_calls_per_node=4, max_tool_calls_per_node=4,
+        )
         prepared = prepare_selection(program, ctx, self.objective, backend="mock",
                                      attempt_id=f"v3-r{round_index}-a{attempt}",
-                                     invocation_id=f"v3-r{round_index}-a{attempt}-select")
+                                     invocation_id=f"v3-r{round_index}-a{attempt}-select",
+                                     step_callback=lexec_session)
         if prepared.status != "feasible" or prepared.workflow is None:
-            raise RuntimeError("V3 local prepared selection is infeasible")
+            raise RuntimeError(f"V3 local prepared selection is infeasible: {prepared.status} {prepared.error}")
         request = ValidationRequest(
             f"v3-r{round_index}-a{attempt}", self.current_model_ref, prepared.program,
             prepared.workflow.batch, self.objective, ctx.context_hash,
             "predicted_gain", ArtifactRef("mock://exp002-v3/valuation", "c" * 64), "mock",
         )
-        client = LocalRoleClient(self.current_model_ref)
-        team = RoleTeam(client, model=self.current_model_ref, session_id=f"v3-r{round_index}-a{attempt}",
-                        attempt_id=f"v3-r{round_index}-a{attempt}", backend="mock")
-        validator = LocalValidator(skills=self.skills, objective=self.objective)
+        flow_root = self.output / "evidence" / f"round-{round_index:02d}" / f"attempt-{attempt:02d}"
+        flow = build_flow(
+            prepared, run_id=f"v3-r{round_index}-a{attempt}", branch="v3", outer_round=round_index,
+            inner_attempt=attempt, base_model=self.initial_hash,
+            reference_model=self.current_model_ref.model_hash,
+            budget_policy=self.budget.to_dict(), quality_policy=self.quality.to_dict(),
+        )
+        publish_flow(flow_root / "flow", flow, resume=self.resume)
+        validator = LocalValidator(
+            skills=self.skills, objective=self.objective,
+            candidate_trainer=self.trainer,
+            model_ref={"model_ref": self.current_model_ref.to_dict(),
+                       "identity": self.current_model_ref.model_hash,
+                       "base_path": self.store.paths.get(self.current_model_ref.model_hash),
+                       "adapter": None},
+            round_index=round_index, attempt=attempt,
+            output=self.output / "candidate-sft" / f"round-{round_index:02d}",
+            inner_mode=self.protocol.inner_mode, resume=self.resume,
+        )
+        toolbox = EvidenceToolbox(
+            flow=flow, view=ctx.view, batch=prepared.workflow.batch,
+            dev_report=None, before_report=self.policy.last_report,
+            training_exposure=None, output=flow_root,
+            dry_run_context=ctx, dry_run_objective=self.objective,
+            replay_calls=None,
+        )
+        search_client = LocalRoleClient(self.current_model_ref)
+        team = RoleTeam(
+            search_client, model=self.current_model_ref,
+            session_id=f"v3-r{round_index}-a{attempt}",
+            attempt_id=f"v3-r{round_index}-a{attempt}", prompts=self.prompts, backend="mock",
+            tool_names=EvidenceToolbox.NAMES, context_policy=self.context_policy,
+            token_counter=self.token_counter, tool_definitions=self._tool_definitions(),
+        )
+        toolbox.runtime = team.runtime
         search = InnerSearch(team, prepared, request, self.edit_policy,
-                             search_id=f"v3-r{round_index}-a{attempt}", use_model=True)
+                             search_id=f"v3-r{round_index}-a{attempt}", use_model=False)
         search.step(validator)
         result = search.stop(reason="one local inner attempt complete")
+        toolbox.devs = validator.last_report
+        toolbox.training_exposure = validator.last_exposure
+        toolbox.leval.after = validator.last_report
+        toolbox.leval.training_exposure = validator.last_exposure
+        leval_report = LevalSession(team.runtime, toolbox).investigate()
+        diagnostic = toolbox.lexec.diagnose()
+        diagnostic["lexec_steps"] = lexec_session.steps
+        diagnostic["lexec_decisions"] = lexec_session.decisions
+        team.runtime.set_task_state("lexec", {
+            "round": round_index, "attempt": attempt, "flow_id": flow["flow_id"],
+            "status": diagnostic["status"], "problems": diagnostic["problems"],
+            "next_action": diagnostic["problems"][0]["allowed_actions"] if diagnostic["problems"] else ["publish_batch"],
+        })
+        execution_team.runtime.set_task_state("lexec", {
+            "round": round_index, "attempt": attempt, "flow_id": flow["flow_id"],
+            "status": diagnostic["status"], "problems": diagnostic["problems"],
+            "next_action": diagnostic["problems"][0]["allowed_actions"] if diagnostic["problems"] else ["publish_batch"],
+        })
+        team.runtime.set_task_state("leval", {
+            "round": round_index, "attempt": attempt, "checklist": [q["question"] for q in leval_report["questions"]],
+            "unresolved": leval_report["unresolved"], "recommendations": leval_report["recommended_changes"],
+        })
+        team.runtime.set_task_state("lopt", {
+            "parent_program": prepared.program.program_id, "parent_hash": prepared.program.recipe_hash,
+            "evidence_report": leval_report["report_hash"], "proposed_program": None,
+        })
+        write(flow_root / "lexec-diagnostic.json", diagnostic)
+        write(flow_root / "leval-report.json", leval_report)
+        write(flow_root / "tool-calls.json", {"calls": lexec_session.observations + toolbox.calls})
+        write(flow_root / "role-states.json", {
+            "execution": {r: execution_team.runtime.task_state(r) for r in ("lexec",)},
+            "investigation": {r: team.runtime.task_state(r) for r in ("leval", "lopt")},
+            "prompt_hashes": self.prompt_hashes,
+        })
+        sft_analysis = analyze_sft(
+            flow=flow, before_report=self.policy.last_report or validator.last_report,
+            after_report=validator.last_report, training_exposure=validator.last_exposure,
+        )
+        write(flow_root / "sft-analysis.json", sft_analysis)
+        if self.protocol.inner_mode == "nice":
+            write(flow_root / "nice-analysis.json", analyze_nice(
+                flow=flow, influence_scores={}, task_directions=list(self.skills),
+                excluded_ids=list(self.quality.excluded_ids),
+                training_exposure=validator.last_exposure,
+            ))
         self.policy.last_request, self.policy.last_result = request, validator.calls[0]
-        return _FixedResult(result)
+        self.policy.report = leval_report
+        self.policy.last_report = validator.last_report
+        self.policy.last_flow = flow
+        fixed = _FixedResult(result)
+        fixed.flow_path = str(flow_root / "flow")
+        fixed.flow_id = flow["flow_id"]
+        fixed.lexec_path = str(flow_root / "lexec-diagnostic.json")
+        fixed.leval_path = str(flow_root / "leval-report.json")
+        return fixed
 
     def outer_train(self, *, model_ref, batch, round_index, attempt, program, **kwargs):
         trained = self.trainer(
@@ -286,7 +636,38 @@ class V3BundleRuntime:
             "evidence": {"round": round_index, "attempt": attempt, "program_hash": program.recipe_hash},
         }
 
+    def _check_run_profile(self):
+        path = self.output / "run-profile.json"
+        if path.is_file():
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            if saved != self.run_profile:
+                raise ValueError("Run profile changed across resume")
+        else:
+            write(path, self.run_profile)
+
+    def _validate_saved_evidence(self):
+        state_path = self.output / "v3-state.json"
+        if not state_path.exists():
+            return
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        for attempt in state.get("attempts", []):
+            path = attempt.get("flow_path")
+            if not path:
+                continue
+            flow = load_flow(path)
+            if flow.get("flow_id") != attempt.get("flow_id"):
+                raise ValueError("Saved attempt flow identity changed")
+            if not attempt.get("leval_path") or not Path(attempt["leval_path"]).is_file():
+                raise ValueError("Saved attempt evidence report is missing")
+            report = json.loads(Path(attempt["leval_path"]).read_text(encoding="utf-8"))
+            validate_report(report, flow_id=flow["flow_id"])
+            if not attempt.get("lexec_path") or not Path(attempt["lexec_path"]).is_file():
+                raise ValueError("Saved Lexec diagnostic is missing")
+
     def run(self):
+        self._check_run_profile()
+        if self.resume:
+            self._validate_saved_evidence()
         runner = V3Runner(
             program=self.program, skill_catalog=self.skills,
             pool_ids=tuple(r.data_id for r in self.records), protocol=self.protocol,
@@ -296,17 +677,809 @@ class V3BundleRuntime:
             initial_model_ref=self.initial_model_ref, initial_model_hash=self.initial_hash,
             resume=self.resume,
         )
+        if self.resume:
+            runner._load()
+            self._sync_current(runner.current)
         return runner.run()
+
+    def _sync_current(self, value):
+        if isinstance(value, ModelRef):
+            self.current_model_ref = value
+        elif isinstance(value, dict) and isinstance(value.get("model_ref"), dict):
+            self.current_model_ref = ModelRef(
+                base_model_id=self.model_ref.base_model_id, revision=self.model_ref.revision,
+                weights_hash=value["model_ref"]["weights_hash"],
+                tokenizer=self.model_ref.tokenizer, parameterization="full",
+            )
+        elif isinstance(value, dict) and value.get("identity"):
+            self.current_model_ref = ModelRef(
+                base_model_id=self.model_ref.base_model_id, revision=self.model_ref.revision,
+                weights_hash=value["identity"], tokenizer=self.model_ref.tokenizer,
+                parameterization="full",
+            )
+        path = value.get("base_path") if isinstance(value, dict) else None
+        if path and self.current_model_ref.model_hash not in self.store.paths:
+            self.store.register(self.current_model_ref.model_hash, path)
 
 
 class _FixedResult:
     def __init__(self, result):
         self.result = result
+        self.status = result.status
+        self.best = result.best
+        self.flow_path = None
+        self.flow_id = None
+        self.lexec_path = None
+        self.leval_path = None
 
     def run(self):
-        return self.result
+        return self
+
+
+import importlib.util
+import sys as _sys
+
+from self_curate.agents.ordinary import build_team
+from self_curate.agents.lopt_tasks import validate_round_policy
+from self_curate.agents.replay import ReplayClient
+from self_curate.contracts import ModelRef
+from self_curate.analysis import LiveToolbox
+
+
+def _site_value(site, name):
+    if isinstance(site, dict):
+        return site.get(name)
+    return getattr(site, name, None)
+
+
+def _load_site_module(spec):
+    path = Path(spec)
+    if path.is_file():
+        module_name = "self_curate_site_" + digest(str(path.resolve()))[:12]
+        module_spec = importlib.util.spec_from_file_location(module_name, path)
+        module = importlib.util.module_from_spec(module_spec)
+        _sys.modules[module_name] = module
+        module_spec.loader.exec_module(module)
+        return module
+    if path.suffix == ".py" or "/" in str(spec) or "\\" in str(spec):
+        raise FileNotFoundError(f"Site module does not exist: {spec}")
+    return __import__(spec, fromlist=["build_site"])
+
+
+class ServerValidator:
+    """Convert a site-owned development evaluation into existing P1 contracts."""
+
+    synthetic = False
+    backend = "real"
+
+    def __init__(self, evaluator, *, skills, objective, round_index, attempt,
+                 output, inner_mode, resume=False, backend="real", test_profile=False):
+        self.evaluator = evaluator
+        self.skills = tuple(skills)
+        self.objective = objective
+        self.round_index = round_index
+        self.attempt = attempt
+        self.output = output
+        self.inner_mode = inner_mode
+        self.resume = bool(resume)
+        self.backend = backend
+        self.test_profile = bool(test_profile)
+        self.calls = []
+        self.last_report = None
+        self.last_exposure = None
+        self.last_error = None
+
+    def evaluate(self, request):
+        self.calls.append(request)
+        payload = {
+            "request": request,
+            "model_ref": request.model_ref.to_dict(),
+            "round_index": self.round_index,
+            "attempt": self.attempt,
+            "inner_mode": self.inner_mode,
+            "output": str(self.output),
+            "resume": self.resume,
+        }
+        try:
+            value = (
+                self.evaluator.evaluate(**payload)
+                if hasattr(self.evaluator, "evaluate")
+                else self.evaluator(**payload)
+            )
+        except Exception as exc:
+            self.last_error = {"type": type(exc).__name__, "message": str(exc)}
+            raise
+        if not isinstance(value, dict):
+            raise ValueError("Server development evaluator must return an object")
+        synthetic = value.get("synthetic")
+        if self.test_profile:
+            if synthetic is not True:
+                raise ValueError("Test-profile development result must be explicitly synthetic")
+        elif synthetic is not False:
+            raise ValueError("Formal server development result must explicitly deny synthetic output")
+        tasks = value.get("tasks")
+        if not isinstance(tasks, list) or not tasks:
+            raise ValueError("Server development evaluator must return task-level rows")
+        report = build_dev_report(
+            model_hash=value.get("model_hash") or request.model_ref.model_hash,
+            benchmark=value.get("benchmark") or "selection_dev",
+            tasks=tasks,
+        )
+        self.last_report = report
+        self.last_exposure = value.get("training_exposure") or value.get("exposure")
+        total = value.get("value")
+        if total is None:
+            total = (report.get("counts") or {}).get("passed", 0) / max(1, report.get("denominator") or 1)
+        usage = value.get("usage")
+        if isinstance(usage, dict):
+            usage = ResourceUsage(**usage)
+        elif not isinstance(usage, ResourceUsage):
+            usage = ResourceUsage(ComputeCost(0.0, 0, 0), scoring_tokens=1)
+        artifact = value.get("artifact") or {}
+        return ValidationResult(
+            "server-validation-" + digest(request.to_dict()),
+            request.request_hash,
+            "valid",
+            tuple(SkillValue(skill, float(total)) for skill in self.skills),
+            float(total),
+            tuple(ConstraintResult(c.name, float(total), True) for c in self.objective.constraints),
+            None,
+            ArtifactRef(artifact.get("uri") or "site://exp002-v3/dev/" + request.request_hash,
+                       artifact.get("sha256") or digest(value)),
+            usage,
+            self.backend,
+        )
+
+
+class ServerPolicy:
+    """V3 Lopt policy/revision through the shared role model."""
+
+    def __init__(self, program, *, edit_policy, skills, runtime_factory,
+                 strict=True, validation_metric="selection_dev", model_ref_parser=None):
+        self.program = program
+        self.edit_policy = edit_policy
+        self.skills = tuple(skills)
+        self.runtime_factory = runtime_factory
+        self.strict = bool(strict)
+        self.validation_metric = validation_metric
+        self.model_ref_parser = model_ref_parser or (lambda value: value)
+        self.report = None
+        self.last_report = None
+        self.last_flow = None
+        self.evidence_result = None
+        self.last_policy = None
+
+    def __call__(self, *, model_ref, round_index, history, skills):
+        model_ref = self.model_ref_parser(model_ref)
+        runtime = self.runtime_factory(model_ref, round_index, "policy")
+        if self.report is not None and self.last_flow is not None:
+            evidence = LoptEvidenceRunner(
+                runtime, parent_program=self.program, report=self.report,
+                flow=self.last_flow, skills=self.skills, edit_policy=self.edit_policy,
+                max_attempts=self.edit_policy.max_model_attempts,
+                validation_metric=self.validation_metric,
+            ).propose()
+            self.evidence_result = evidence
+            self.program = evidence["program"]
+            return {"program": evidence["program"], "focus": None,
+                    "evidence_program": evidence, "final_benchmark_visible": False}
+        feedback_id = "round-policy-" + digest({"model": model_ref.model_hash, "round": round_index})
+        work = {
+            "kind": "lopt_round_policy",
+            "task": "round_policy",
+            "outer_round": int(round_index),
+            "mode": "V3",
+            "accepted_model_ref": {"model_hash": model_ref.model_hash},
+            "development_result": {
+                "result_id": (self.last_report or {}).get("report_hash", feedback_id),
+                "overall": (self.last_report or {}).get("counts"),
+                "per_skill": (self.last_report or {}).get("skill_counts"),
+            },
+            "history": list(history),
+            "skill_catalog": list(self.skills),
+            "metric_catalog": [self.validation_metric],
+            "budget": {"per_round_selected_records": None, "epochs": None},
+            "prompt_version": "exp002-role-manual-v1",
+            "feedback_id": feedback_id,
+            "constraints": {"final_benchmark": "unavailable"},
+        }
+
+        def validate(content):
+            result = validate_round_policy(content, skill_ids=self.skills)
+            if result["cited_feedback_id"] != feedback_id:
+                raise ContractError(ErrorCode.ARTIFACT_MISMATCH,
+                                    "Round policy cites another feedback record")
+
+        try:
+            reply = runtime.generate("lopt", work, timeout_seconds=self.edit_policy.model_timeout_seconds,
+                                     validator=validate)
+            content = reply.content
+            self.last_policy = content
+            return {"program": self.program, "focus": tuple(content["main_skills"]),
+                    "final_benchmark_visible": False}
+        except Exception:
+            if self.strict:
+                raise
+            return {"program": self.program, "focus": None, "final_benchmark_visible": False}
+
+
+class ServerV3BundleRuntime:
+    """Server V3 assembly driven by an explicit site factory contract.
+
+    The core Lopt -> Lexec -> BatchManifest -> candidate evaluation -> Leval ->
+    Lopt revision -> outer train/acceptance flow is implemented here.  The site
+    supplies only assets and service bindings (backend, trainer, dev evaluator,
+    role client, refresh, acceptance); it does not rewrite the core flow.
+    """
+
+    def __init__(self, bundle, site, output, resume=False):
+        if bundle.get("schema") != SCHEMA or bundle.get("execution") != "server":
+            raise ValueError("Unsupported server V3 bundle")
+        required = ("backend", "records", "initial", "store", "model_ref", "trainer",
+                    "dev_evaluator", "role_client_factory", "refresh", "acceptance")
+        missing = [name for name in required if _site_value(site, name) is None]
+        if missing:
+            raise BaselineError(Codes.BLOCKED_RESOURCE, "Server site is incomplete",
+                                missing=missing)
+        self.bundle = bundle
+        self.site = site
+        self.output = Path(output)
+        self.resume = bool(resume)
+        self.test_profile = bundle.get("test_profile") is True
+        self.synthetic = self.test_profile
+        self.records = list(_site_value(site, "records"))
+        self.rows = list(_site_value(site, "rows") or ())
+        self.program = parse_program(read(bundle["program"]) if isinstance(bundle["program"], str) else bundle["program"])
+        self.skills = tuple(bundle["skill_catalog"])
+        self.config = read(bundle["config"]) if isinstance(bundle["config"], str) else dict(bundle["config"])
+        self.backend = _site_value(site, "backend")
+        self.initial = dict(_site_value(site, "initial"))
+        self.store = _site_value(site, "store")
+        self.model_ref = _site_value(site, "model_ref")
+        if not isinstance(self.model_ref, ModelRef):
+            raise ValueError("Server site model_ref must be a pinned ModelRef")
+        self.current_model_ref = self.model_ref
+        self.initial_hash = self.model_ref.model_hash
+        self.proxy_test = bool(_site_value(site, "proxy_test"))
+        self.fixture_tokenizer = getattr(self.model_ref.tokenizer, "backend", None) == "fixture"
+        self.site_synthetic = bool(_site_value(site, "synthetic"))
+        backend_kind = str(getattr(self.backend, "kind", "") or "").lower()
+        self.backend_kind = backend_kind
+        if self.test_profile:
+            if not (self.proxy_test or self.fixture_tokenizer or self.site_synthetic
+                    or backend_kind in ("local", "mock", "tiny")):
+                raise BaselineError(
+                    Codes.INVALID_CONFIG,
+                    "test_profile requires an explicit proxy/fixture/tiny site declaration",
+                )
+            self.execution_backend = "mock"
+        else:
+            forbidden = []
+            if self.proxy_test:
+                forbidden.append("proxy_test")
+            if self.fixture_tokenizer:
+                forbidden.append("fixture_tokenizer")
+            if self.site_synthetic:
+                forbidden.append("site_synthetic")
+            if backend_kind in ("local", "mock", "tiny"):
+                forbidden.append("backend_kind=" + backend_kind)
+            for name in ("trainer", "dev_evaluator", "refresh", "role_client_factory"):
+                value = _site_value(site, name)
+                if bool(getattr(value, "synthetic", False)):
+                    forbidden.append(name + "_synthetic")
+            fixture_records = [
+                getattr(record, "data_id", "?") for record in self.records
+                if getattr(getattr(getattr(record, "tokenization", None), "identity", None),
+                           "backend", None) == "fixture"
+            ]
+            if fixture_records:
+                forbidden.append("fixture_records=" + str(len(fixture_records)))
+            if forbidden:
+                raise BaselineError(
+                    Codes.INVALID_CONFIG,
+                    "Formal server bundle cannot use test-only assets; set test_profile=true explicitly",
+                    forbidden=forbidden,
+                )
+            self.execution_backend = "real"
+        self.run_profile = {
+            "schema": "exp002-run-profile-v1",
+            "profile": "test_profile" if self.test_profile else "server_real",
+            "synthetic": bool(self.synthetic),
+            "model_hash": self.model_ref.model_hash,
+            "tokenizer_hash": getattr(self.model_ref.tokenizer, "tokenizer_hash", None),
+            "prompt_hashes": {},  # filled after prompts load
+            "site_module": str(bundle.get("site_module")),
+            "bundle_hash": digest(bundle),
+        }
+        self.initial_model_ref = _site_value(site, "initial_model_ref") or {
+            "model_ref": self.model_ref.to_dict(), "identity": self.model_ref.model_hash,
+            "base_path": self.initial.get("base_path"), "loader": self.initial.get("loader"),
+            "adapter": None,
+        }
+        self.trainer = _site_value(site, "trainer")
+        self.dev_evaluator = _site_value(site, "dev_evaluator")
+        self.refresh = _site_value(site, "refresh")
+        self.acceptance = _site_value(site, "acceptance")
+        self.role_client_factory = _site_value(site, "role_client_factory")
+        if hasattr(self.acceptance, "runtime"):
+            self.acceptance.runtime = self
+        self.prompts_dir = _site_value(site, "prompts") or Path(__file__).resolve().parents[4] / "configs" / "ordinary" / "prompts"
+        self.prompts = load_prompts(self.prompts_dir)
+        self.prompt_hashes = {role: prompt.prompt_hash for role, prompt in self.prompts.items()}
+        self.run_profile["prompt_hashes"] = self.prompt_hashes
+        self.budget = BudgetPolicy(**bundle["budget"])
+        self.quality = QualityPolicy()
+        self.objective = ObjectiveSpec(
+            bundle.get("objective_id", "exp002-v3-server"),
+            tuple(SkillWeight(s, 1.0 / len(self.skills)) for s in self.skills),
+            (), ArtifactRef("site://exp002-v3/estimator", digest({"estimator": "site"})),
+            ArtifactRef("site://exp002-v3/acceptance", digest({"acceptance": "site"})),
+        )
+        self.edit_policy = EditPolicy(0.125, 0.01, 0.99, 1, 4, 128, 2, 30)
+        self.context_policy = _site_value(site, "context_policy") or ContextPolicy(
+            limit=int(bundle.get("context_tokens", 16384)),
+            output_reserve=int(bundle.get("context_output_reserve", 2048)),
+            margin_tokens=int(bundle.get("context_margin", 64)),
+        )
+        self.token_counter = _site_value(site, "token_counter") or char_token_counter
+        self.context_fallback = (_site_value(site, "context_fallback")
+                                 or bundle.get("context_fallback", "error"))
+        self.run_profile["context_policy"] = self.context_policy.to_dict()
+        self.run_profile["context_fallback"] = self.context_fallback
+        self.protocol = V3Protocol(
+            rounds=3,
+            round_budgets=tuple(int(v) for v in bundle["round_budgets"]),
+            max_inner_attempts=5,
+            inner_mode=bundle["inner_mode"],
+            acceptance_policy=ArtifactRef("site://exp002-v3/acceptance",
+                                          digest({"acceptance": "site"})),
+            epoch_policy=dict(bundle["epoch_policy"]),
+            dev_count=int(bundle["dev_count"]),
+            improvement_threshold=float(bundle["improvement_threshold"]),
+        )
+        self.policy = ServerPolicy(
+            self.program, edit_policy=self.edit_policy, skills=self.skills,
+            runtime_factory=self._policy_runtime,
+            strict=not bool(bundle.get("test_profile")),
+            model_ref_parser=self._as_model_ref,
+        )
+
+    def _tool_definitions(self):
+        return {
+            role: [{"name": name, "description": "Deterministic EXP002 evidence query: " + name,
+                    "inputs": {"request": {"type": "string"}}} for name in names]
+            for role, names in EvidenceToolbox.NAMES.items()
+        }
+
+    def _as_model_ref(self, value):
+        if isinstance(value, ModelRef):
+            return value
+        if isinstance(value, dict) and isinstance(value.get("model_ref"), dict):
+            from self_curate.contracts.parsing import model_ref as parse_model_ref
+            return parse_model_ref(value["model_ref"])
+        if isinstance(value, dict) and value.get("identity"):
+            return ModelRef(
+                base_model_id=self.model_ref.base_model_id,
+                revision=self.model_ref.revision,
+                weights_hash=value["identity"],
+                tokenizer=self.model_ref.tokenizer,
+                parameterization="full",
+            )
+        raise ValueError("Server V3 received an unpinned model reference")
+
+    def _policy_runtime(self, model_ref, round_index, purpose):
+        model_ref = self._as_model_ref(model_ref)
+        client = self.role_client_factory(model_ref, {})
+        if not self.test_profile and getattr(client, "synthetic", False):
+            raise BaselineError(Codes.INVALID_CONFIG,
+                                "Formal server role client is a synthetic test double")
+        account = TokenAccount(
+            limit=self.context_policy.limit,
+            output_reserve=self.context_policy.output_reserve,
+            margin_tokens=self.context_policy.margin_tokens,
+            counter=self.token_counter, tokenizer=_site_value(self.site, "tokenizer"),
+            tokenizer_identity=str(getattr(model_ref.tokenizer, "tokenizer_hash", "unknown")),
+            receipts_path=self.output / "context" / f"policy-r{round_index}.jsonl",
+            model_hash=model_ref.model_hash,
+            fallback=self.context_fallback,
+        )
+        return build_team(
+            model_ref, endpoint=_site_value(self.site, "endpoint"),
+            model_id=_site_value(self.site, "model_id"),
+            output=self.output / "roles" / f"{purpose}-r{round_index}",
+            session_id=f"v3-{purpose}-r{round_index}", identity_check=_site_value(self.site, "identity_check"),
+            tools_by_role={}, prompts_directory=self.prompts_dir,
+            proxy_test=bool(_site_value(self.site, "proxy_test")),
+            context_policy=self.context_policy, token_counter=self.token_counter,
+            attempt_id=f"v3-r{round_index}",
+            token_account=account, max_tokens=self.context_policy.output_reserve,
+        ).runtime
+
+    def _context(self, *, round_index, model_ref, excluded_ids, quota):
+        view = MetricView(tuple(r for r in self.records if r.data_id not in set(excluded_ids)))
+        return ExecutionContext(
+            view, QualityPolicy(excluded_ids=tuple(sorted(excluded_ids))), self.budget,
+            self.current_model_ref, (), training_seed=int(self.config.get("seed", 42)), max_nodes=128,
+        )
+
+    def inner_factory(self, *, program, context, round_index, attempt, excluded_ids, quota):
+        ctx = self._context(round_index=round_index, model_ref=self.current_model_ref,
+                            excluded_ids=excluded_ids, quota=quota)
+        flow_root = self.output / "evidence" / f"round-{round_index:02d}" / f"attempt-{attempt:02d}"
+        budget_path = flow_root / "tool-budget.json"
+        if self.resume and budget_path.is_file():
+            tool_budget = ToolBudget.load(
+                budget_path, role="v3-attempt",
+                max_total=int(self.bundle.get("max_tool_calls", 256)),
+                max_node=int(self.bundle.get("max_tool_calls_per_node", 4)),
+                max_session=int(self.bundle.get("max_tool_calls_per_session", 10)),
+                synthetic=self.synthetic,
+            )
+        else:
+            tool_budget = ToolBudget(
+                "v3-attempt", max_total=int(self.bundle.get("max_tool_calls", 256)),
+                max_node=int(self.bundle.get("max_tool_calls_per_node", 4)),
+                max_session=int(self.bundle.get("max_tool_calls_per_session", 10)),
+                path=budget_path, synthetic=self.synthetic,
+            )
+        tokenizer = _site_value(self.site, "tokenizer")
+
+        def token_account(name):
+            return TokenAccount(
+                limit=self.context_policy.limit,
+                output_reserve=self.context_policy.output_reserve,
+                margin_tokens=self.context_policy.margin_tokens,
+                counter=self.token_counter, tokenizer=tokenizer,
+                tokenizer_identity=str(getattr(self.current_model_ref.tokenizer, "tokenizer_hash", "unknown")),
+                receipts_path=flow_root / f"context-{name}.jsonl",
+                model_hash=self.current_model_ref.model_hash,
+                fallback=self.context_fallback,
+            )
+
+        live_calls_path = flow_root / "lexec-tool-calls.json"
+        existing_lexec_calls = []
+        if self.resume and live_calls_path.is_file():
+            existing_lexec_calls = json.loads(live_calls_path.read_text(encoding="utf-8")).get("calls") or []
+
+        def persist_lexec(observations):
+            write(live_calls_path, {"calls": list(observations)})
+
+        partial_execution = digest({"program": program.recipe_hash, "context": ctx.context_hash,
+                                    "round": round_index, "attempt": attempt})
+        live = LiveToolbox(budget=tool_budget, output=flow_root, max_result_chars=6000,
+                           side_effect_service=_site_value(self.site, "recompute_service"))
+
+        def partial_toolbox(traces):
+            partial = build_partial_flow(
+                traces=traces, view=ctx.view, run_id=f"v3-r{round_index}-a{attempt}",
+                program_hash=program.recipe_hash, execution_hash=partial_execution,
+                outer_round=round_index, inner_attempt=attempt,
+                base_model=self.initial_hash, reference_model=self.current_model_ref.model_hash,
+            )
+            return live.bind(EvidenceToolbox(
+                flow=partial, view=ctx.view, batch=_EmptyBatch(partial["batch_id"]),
+                output=flow_root, max_calls_per_role=32, max_result_chars=6000,
+                replay_calls=existing_lexec_calls,
+                supplemental_service=_site_value(self.site, "recompute_service"),
+            ))
+
+        tools = live.tools_by_role()
+        replay_root = flow_root / "role-replay"
+        execution_inner = self.role_client_factory(self.current_model_ref, tools)
+        if not self.test_profile and getattr(execution_inner, "synthetic", False):
+            raise BaselineError(Codes.INVALID_CONFIG,
+                                "Formal server role client is a synthetic test double")
+        execution_client = ReplayClient(execution_inner, replay_root / "execution")
+        exec_account = token_account("exec")
+        execution_team = build_team(
+            self.current_model_ref, endpoint=_site_value(self.site, "endpoint"),
+            model_id=_site_value(self.site, "model_id"),
+            output=self.output / "roles" / f"exec-r{round_index}-a{attempt}",
+            session_id=f"v3-r{round_index}-a{attempt}-exec",
+            identity_check=_site_value(self.site, "identity_check"),
+            tools_by_role=tools, prompts_directory=self.prompts_dir,
+            proxy_test=bool(_site_value(self.site, "proxy_test")),
+            context_policy=self.context_policy, token_counter=self.token_counter,
+            attempt_id=f"v3-r{round_index}-a{attempt}",
+            token_account=exec_account, tool_budget=tool_budget,
+            max_tokens=self.context_policy.output_reserve,
+        )
+        # build_team creates its own client; replace it with the replay-wrapped one.
+        execution_team.runtime._client = execution_client
+        execution_client.inner.tool_budget = tool_budget
+        execution_client.inner.token_account = exec_account
+        lexec_session = LexecSession(
+            execution_team.runtime, toolbox=live, toolbox_factory=partial_toolbox,
+            max_model_calls_per_node=4, max_tool_calls_per_node=4,
+            persist=persist_lexec,
+        )
+        prepared = prepare_selection(
+            program, ctx, self.objective, backend=self.execution_backend,
+            attempt_id=f"v3-r{round_index}-a{attempt}",
+            invocation_id=f"v3-r{round_index}-a{attempt}-select",
+            step_callback=lexec_session,
+        )
+        if prepared.status != "feasible" or prepared.workflow is None:
+            raise RuntimeError(f"V3 server prepared selection is infeasible: {prepared.status} {prepared.error}")
+        request = ValidationRequest(
+            f"v3-r{round_index}-a{attempt}", self.current_model_ref, prepared.program,
+            prepared.workflow.batch, self.objective, ctx.context_hash,
+            "predicted_gain", ArtifactRef("site://exp002-v3/valuation", digest({"valuation": "site"})),
+            self.execution_backend,
+        )
+        flow = build_flow(
+            prepared, run_id=f"v3-r{round_index}-a{attempt}", branch="v3", outer_round=round_index,
+            inner_attempt=attempt, base_model=self.initial_hash,
+            reference_model=self.current_model_ref.model_hash,
+            budget_policy=self.budget.to_dict(), quality_policy=self.quality.to_dict(),
+        )
+        publish_flow(flow_root / "flow", flow, resume=self.resume)
+        existing_calls = []
+        calls_path = flow_root / "tool-calls.json"
+        if self.resume and calls_path.is_file():
+            existing_calls = json.loads(calls_path.read_text(encoding="utf-8")).get("calls") or []
+        toolbox = EvidenceToolbox(
+            flow=flow, view=ctx.view, batch=prepared.workflow.batch,
+            dev_report=None, before_report=self.policy.last_report,
+            training_exposure=None, output=flow_root,
+            dry_run_context=ctx, dry_run_objective=self.objective,
+            replay_calls=existing_calls,
+            supplemental_service=_site_value(self.site, "recompute_service"),
+        )
+        live.bind(toolbox)
+        validator = ServerValidator(
+            self.dev_evaluator, skills=self.skills, objective=self.objective,
+            round_index=round_index, attempt=attempt, output=flow_root,
+            inner_mode=self.protocol.inner_mode, resume=self.resume,
+            backend=self.execution_backend, test_profile=self.test_profile,
+        )
+        search_inner = self.role_client_factory(self.current_model_ref, live.tools_by_role())
+        if not self.test_profile and getattr(search_inner, "synthetic", False):
+            raise BaselineError(Codes.INVALID_CONFIG,
+                                "Formal server role client is a synthetic test double")
+        search_client = ReplayClient(search_inner, replay_root / "search")
+        search_account = token_account("search")
+        search_team = build_team(
+            self.current_model_ref, endpoint=_site_value(self.site, "endpoint"),
+            model_id=_site_value(self.site, "model_id"),
+            output=self.output / "roles" / f"search-r{round_index}-a{attempt}",
+            session_id=f"v3-r{round_index}-a{attempt}",
+            identity_check=_site_value(self.site, "identity_check"),
+            tools_by_role=live.tools_by_role(), prompts_directory=self.prompts_dir,
+            proxy_test=bool(_site_value(self.site, "proxy_test")),
+            context_policy=self.context_policy, token_counter=self.token_counter,
+            attempt_id=f"v3-r{round_index}-a{attempt}",
+            token_account=search_account, tool_budget=tool_budget,
+            max_tokens=self.context_policy.output_reserve,
+        )
+        search_team.runtime._client = search_client
+        search_client.inner.tool_budget = tool_budget
+        search_client.inner.token_account = search_account
+        toolbox.runtime = search_team.runtime
+        search = InnerSearch(search_team, prepared, request, self.edit_policy,
+                             search_id=f"v3-r{round_index}-a{attempt}", use_model=False)
+        search.step(validator)
+        if not validator.calls:
+            validator.evaluate(request)
+        if validator.last_report is None:
+            raise RuntimeError(f"Server development evaluation produced no report: {validator.last_error}")
+        result = search.stop(reason="one server inner attempt complete")
+        toolbox.devs = validator.last_report
+        toolbox.training_exposure = validator.last_exposure
+        toolbox.leval.after = validator.last_report
+        toolbox.leval.training_exposure = validator.last_exposure
+        leval_report = LevalSession(search_team.runtime, live).investigate()
+        diagnostic = toolbox.lexec.diagnose()
+        diagnostic["lexec_steps"] = lexec_session.steps
+        diagnostic["lexec_decisions"] = lexec_session.decisions
+        execution_team.runtime.set_task_state("lexec", {
+            "round": round_index, "attempt": attempt, "flow_id": flow["flow_id"],
+            "status": diagnostic["status"], "problems": diagnostic["problems"],
+        })
+        search_team.runtime.set_task_state("leval", {
+            "round": round_index, "attempt": attempt, "checklist": [q["question"] for q in leval_report["questions"]],
+            "unresolved": leval_report["unresolved"], "recommendations": leval_report["recommended_changes"],
+        })
+        search_team.runtime.set_task_state("lopt", {
+            "parent_program": prepared.program.program_id, "parent_hash": prepared.program.recipe_hash,
+            "evidence_report": leval_report["report_hash"], "proposed_program": None,
+        })
+        write(flow_root / "lexec-diagnostic.json", diagnostic)
+        write(flow_root / "leval-report.json", leval_report)
+        write(flow_root / "tool-calls.json", {"calls": lexec_session.observations + toolbox.calls})
+        write(flow_root / "role-states.json", {
+            "execution": {"lexec": execution_team.runtime.task_state("lexec")},
+            "investigation": {r: search_team.runtime.task_state(r) for r in ("leval", "lopt")},
+            "prompt_hashes": self.prompt_hashes,
+        })
+        sft_analysis = analyze_sft(
+            flow=flow, before_report=self.policy.last_report or validator.last_report,
+            after_report=validator.last_report, training_exposure=validator.last_exposure,
+        )
+        write(flow_root / "sft-analysis.json", sft_analysis)
+        if self.protocol.inner_mode == "nice":
+            write(flow_root / "nice-analysis.json", analyze_nice(
+                flow=flow, influence_scores={}, task_directions=list(self.skills),
+                excluded_ids=list(self.quality.excluded_ids),
+                training_exposure=validator.last_exposure,
+            ))
+        self.policy.report = leval_report
+        self.policy.last_report = validator.last_report
+        self.policy.last_flow = flow
+        fixed = _FixedResult(result)
+        fixed.flow_path = str(flow_root / "flow")
+        fixed.flow_id = flow["flow_id"]
+        fixed.lexec_path = str(flow_root / "lexec-diagnostic.json")
+        fixed.leval_path = str(flow_root / "leval-report.json")
+        return fixed
+
+    def outer_train(self, *, model_ref, batch, round_index, attempt, program, **kwargs):
+        round_dir = self.output / f"round-{round_index}"
+        trained = self.trainer(
+            model_ref=model_ref, ids=tuple(batch.training_order), round_index=round_index,
+            output=self.output, training_order=tuple(batch.training_order),
+            batch_manifest=batch.to_dict(), resume=bool(self.resume and round_dir.exists()),
+        )
+        if not self.test_profile and (trained.get("synthetic")
+                                      or trained.get("model_ref", {}).get("synthetic")):
+            raise BaselineError(Codes.INVALID_CONFIG,
+                                "Formal server training returned a synthetic checkpoint")
+        if hasattr(self.store, "register") and trained["model_ref"].get("base_path"):
+            self.store.register(trained["model_hash"], trained["model_ref"]["base_path"])
+        return {
+            **trained,
+            "model_before": model_ref,
+            "evidence": {"round": round_index, "attempt": attempt, "program_hash": program.recipe_hash},
+        }
+
+    def _check_run_profile(self):
+        path = self.output / "run-profile.json"
+        if path.is_file():
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            if saved != self.run_profile:
+                raise ValueError("Run profile changed across resume")
+        else:
+            write(path, self.run_profile)
+
+    def _validate_saved_evidence(self):
+        state_path = self.output / "v3-state.json"
+        if not state_path.exists():
+            return
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        for attempt in state.get("attempts", []):
+            path = attempt.get("flow_path")
+            if not path:
+                continue
+            flow = load_flow(path)
+            if flow.get("flow_id") != attempt.get("flow_id"):
+                raise ValueError("Saved attempt flow identity changed")
+            if not attempt.get("leval_path") or not Path(attempt["leval_path"]).is_file():
+                raise ValueError("Saved attempt evidence report is missing")
+            report = json.loads(Path(attempt["leval_path"]).read_text(encoding="utf-8"))
+            validate_report(report, flow_id=flow["flow_id"])
+            if not attempt.get("lexec_path") or not Path(attempt["lexec_path"]).is_file():
+                raise ValueError("Saved Lexec diagnostic is missing")
+
+    def run(self):
+        self._check_run_profile()
+        if self.resume:
+            self._validate_saved_evidence()
+        runner = V3Runner(
+            program=self.program, skill_catalog=self.skills,
+            pool_ids=tuple(r.data_id for r in self.records), protocol=self.protocol,
+            policy_provider=self.policy, refresh_service=self.refresh,
+            inner_factory=self.inner_factory, outer_train=self.outer_train,
+            acceptance=self.acceptance, output=self.output,
+            initial_model_ref=self.initial_model_ref, initial_model_hash=self.initial_hash,
+            resume=self.resume,
+        )
+        if self.resume:
+            runner._load()
+            self._sync_current(runner.current)
+        return runner.run()
+
+    def _sync_current(self, value):
+        if isinstance(value, ModelRef):
+            self.current_model_ref = value
+        elif isinstance(value, dict) and isinstance(value.get("model_ref"), dict):
+            self.current_model_ref = ModelRef(
+                base_model_id=self.model_ref.base_model_id, revision=self.model_ref.revision,
+                weights_hash=value["model_ref"]["weights_hash"],
+                tokenizer=self.model_ref.tokenizer, parameterization="full",
+            )
+        elif isinstance(value, dict) and value.get("identity"):
+            self.current_model_ref = ModelRef(
+                base_model_id=self.model_ref.base_model_id, revision=self.model_ref.revision,
+                weights_hash=value["identity"], tokenizer=self.model_ref.tokenizer,
+                parameterization="full",
+            )
+        path = value.get("base_path") if isinstance(value, dict) else None
+        if path and self.current_model_ref.model_hash not in self.store.paths:
+            self.store.register(self.current_model_ref.model_hash, path)
+
+
+def preflight_server_v3_bundle(bundle_path, *, output):
+    """Validate configuration/assets only; never execute or load weights."""
+    bundle = read(bundle_path)
+    required = ("bindings", "pool", "program", "config", "site_module", "skill_catalog",
+                "round_budgets", "inner_mode", "epoch_policy", "dev_count",
+                "improvement_threshold", "budget")
+    missing = [name for name in required if bundle.get(name) in (None, "", [], {})]
+    if bundle.get("execution") != "server":
+        missing.append("execution=server")
+    if not bundle.get("test_profile"):
+        for flag in ("proxy_test", "fixture", "allow_fixture", "mock_assets", "tiny"):
+            if bundle.get(flag):
+                missing.append("test_profile_required:" + flag)
+    else:
+        if not any(bundle.get(flag) for flag in ("proxy_test", "fixture", "allow_fixture", "mock_assets", "tiny")):
+            missing.append("test_profile:no_explicit_test_flag")
+    for name in ("bindings", "pool", "program", "config", "site_module"):
+        value = bundle.get(name)
+        if value and name != "config" and not Path(value).exists():
+            missing.append(f"{name}:missing_file")
+    if bundle.get("pool"):
+        pool = Path(bundle["pool"])
+        if not (pool / "pool.jsonl").is_file():
+            missing.append("pool:missing_pool.jsonl")
+    bindings = None
+    if bundle.get("bindings") and Path(bundle["bindings"]).is_file():
+        bindings = read(bundle["bindings"])
+        if not (bindings.get("models") or {}):
+            missing.append("bindings.models")
+        if not bundle.get("test_profile"):
+            if not bindings.get("server_smoke_passed"):
+                missing.append("bindings.server_smoke_passed")
+            if not bindings.get("asset_seal_hash"):
+                missing.append("bindings.asset_seal_hash")
+            receipt = bindings.get("server_smoke_receipt")
+            if not receipt or not Path(receipt).is_file():
+                missing.append("bindings.server_smoke_receipt")
+    report = {
+        "schema": "exp002-v3-server-preflight-v1",
+        "bundle": str(Path(bundle_path).resolve()),
+        "execution": "server",
+        "synthetic_test_profile": bool(bundle.get("test_profile")),
+        "synthetic": bool(bundle.get("test_profile")),
+        "missing": sorted(set(missing)),
+        "status": ("blocked" if missing else
+                   ("test_profile_ready" if bundle.get("test_profile") else "ready_for_site_run")),
+        "note": "No tiny/local fallback; assets, role client, dev evaluator, trainer and acceptance come from the site module.",
+    }
+    out = Path(output)
+    out.mkdir(parents=True, exist_ok=True)
+    write(out / "server-preflight.json", report)
+    return report
+
+
+def build_server_v3_bundle(bundle_path, *, output, resume=False):
+    """Compatibility alias for preflight-only; use run_server_v3_bundle to execute."""
+    report = preflight_server_v3_bundle(bundle_path, output=output)
+    if report["missing"]:
+        raise BaselineError(Codes.BLOCKED_RESOURCE, "Server V3 bundle is incomplete",
+                            missing=report["missing"],
+                            report=str(Path(output) / "server-preflight.json"))
+    return str(Path(output) / "server-preflight.json")
+
+
+def run_server_v3_bundle(bundle_path, *, output, resume=False):
+    report = preflight_server_v3_bundle(bundle_path, output=output)
+    if report["missing"]:
+        raise BaselineError(Codes.BLOCKED_RESOURCE, "Server V3 bundle is incomplete",
+                            missing=report["missing"],
+                            report=str(Path(output) / "server-preflight.json"))
+    bundle = read(bundle_path)
+    module = _load_site_module(bundle["site_module"])
+    builder = getattr(module, "build_site", None)
+    if builder is None:
+        raise BaselineError(Codes.BLOCKED_RESOURCE, "Site module has no build_site factory",
+                            module=str(bundle["site_module"]))
+    site = builder(bundle=bundle, output=Path(output))
+    return ServerV3BundleRuntime(bundle, site, output, resume=resume).run()
 
 
 def build_v3_bundle(bundle_path, *, output, resume=False):
     bundle = read(bundle_path)
+    if bundle.get("execution") == "server":
+        return run_server_v3_bundle(bundle_path, output=output, resume=resume)
     return V3BundleRuntime(bundle, output, resume=resume).run()

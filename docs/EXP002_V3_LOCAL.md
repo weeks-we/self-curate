@@ -24,3 +24,16 @@ and its exact saved `BatchManifest.training_order` is consumed by outer training
 The local bundle is a CPU/tiny synthetic acceptance path. Real Lopt clients,
 validators, NICE/candidate-SFT assets, GPU training and real model checkpoints
 must be supplied by the server site; they are not represented as paper results.
+
+## 2026-12-06 update: interactive evidence and server entry
+
+The local V3 attempt now publishes `flow/`, `lexec-diagnostic.json`,
+`lexec-tool-calls.json`, `leval-report.json`, `tool-calls.json`,
+`role-states.json` and `sft-analysis.json` (plus `nice-analysis.json` in NICE
+mode). Lexec runs node-by-node through the real execution loop; Leval uses the
+bounded tool session; Lopt consumes the report through `inner_revision`.
+
+Server V3 uses `preflight_server_v3_bundle` (no execution) and
+`run_server_v3_bundle` (site factory, real flow). See
+`docs/EXP002_EVIDENCE_ZH.md` for the site contract, commands and local
+scripted-HTTP acceptance. Normal production must not set `test_profile`.

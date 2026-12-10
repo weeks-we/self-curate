@@ -48,3 +48,47 @@ Qwen3-4B tokenizer/template (the old 9B pool is rejected), then run
 `tokenizer_hash/template_hash`; missing or mixed identities block. AutoSelection
 formal runs require the v2 feature manifest and the evaluated materialization
 artifact; bare feature dicts and recipe re-execution are not accepted.
+
+
+## 2026-12-06 EXP002 evidence handoff
+
+The local implementation now has atomic sample-flow traces, bounded Lexec/Leval/Lopt tools, versioned role manuals (`configs/ordinary/prompts/role_manuals.json`), and report/flow/tool-call receipts under each V3 attempt directory. On the server, validate the site asset seal/bindings and real role client/dev evaluator before using the server V3 branch; `build_server_v3_bundle` lists missing fields and refuses, and never falls back to local_tiny. Manuals, prompt hashes, tool names and task states must be restored together. Real model/GPU/API evidence is still required.
+
+
+## 2026-12-06 EXP002 server entry and evidence contract
+
+Use `preflight_server_v3_bundle` (or `exp002_entry --preflight`) before starting
+a server run; it only validates. `run_server_v3_bundle` imports the bundle
+`site_module` and calls `build_site(bundle, output)`, which must provide the
+backend, frozen records/rows, initial/store/model_ref, trainer, task-level dev
+evaluator, role-client factory, refresh and acceptance. The core V3 flow is in
+the project. Production bundles must not set `test_profile`; that flag is only
+for the synthetic local harness and is recorded in the preflight report.
+
+Prompt identity now includes `role_manuals.json` and the template/protocol
+composition (`prompts.lock.json`). Formal Lexec/Leval are interactive sessions
+through the harness; Lopt uses `inner_revision` with report/observation
+citations. Real model/GPU/API evidence remains server-only.
+
+
+## 2026-12-06 request/tool/mode handoff
+
+Every model request now carries a `context-*.jsonl` receipt and is checked inside
+the real BoundedModel.generate path; output reserve must match `max_tokens`.
+Every tool call, native or session-driven, uses `tool-budget.json`; resume keeps
+consumed quota and replays completed requests by hash. Formal server bundles
+must not set `test_profile` or any proxy/fixture/tiny/mock/synthetic flag; test
+runs are marked in preflight, `run-profile.json` and artifacts, and cannot be
+resumed as formal. See `docs/EXP002_EVIDENCE_ZH.md` for the receipt format,
+commands and the new local checks.
+
+
+## 2026-12-07 side-effect/token handoff
+
+A side-effect service binding must expose stable operation IDs, idempotent
+submission and receipt query. `LiveToolbox` persists the operation before
+submission; on resume it queries completed/running/not_executed/unknown state
+and refuses to redo uncertain work. Legacy callables without query/idempotency
+are explicitly blocked after uncertainty. Token receipts distinguish message,
+tool and protocol methods/exactness; production must choose fallback=error or
+estimate explicitly and record the tokenizer/template identity.

@@ -201,7 +201,15 @@ def main(argv=None):
     parser.add_argument("--mode", choices=("v0", "v1", "v3"))
     parser.add_argument("--output", required=True)
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--preflight", action="store_true",
+                        help="validate a server V3 bundle without executing it")
     args = parser.parse_args(argv)
+    if args.preflight:
+        from .v3_production import preflight_server_v3_bundle
+
+        report = preflight_server_v3_bundle(args.bundle, output=args.output)
+        print(json.dumps(report, indent=2))
+        return 0 if not report["missing"] else 1
     print(build_bundle(args.bundle, mode=args.mode, output=args.output, resume=args.resume))
     return 0
 

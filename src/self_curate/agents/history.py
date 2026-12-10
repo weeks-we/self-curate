@@ -130,6 +130,7 @@ class RoleHistory:
                     "history_call_ids",
                     "history_hash",
                     "timeout_seconds",
+                    "context_budget",
                 ),
             )
             require(
@@ -145,6 +146,7 @@ class RoleHistory:
                         "history_hash",
                         "timeout_seconds",
                     ),
+                    ("context_budget",),
                 )
                 require(
                     type(payload["history_call_ids"]) is list,

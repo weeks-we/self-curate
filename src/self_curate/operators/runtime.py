@@ -226,7 +226,7 @@ def budget_pack(candidate, ctx):
     return result, tuple(excluded), details
 
 
-def execute_program(program: ProgramSpec, context: ExecutionContext) -> SelectionResult:
+def execute_program(program: ProgramSpec, context: ExecutionContext, *, step_callback=None) -> SelectionResult:
     require(
         isinstance(program, ProgramSpec) and isinstance(context, ExecutionContext),
         "Expected ProgramSpec and ExecutionContext",
@@ -274,6 +274,11 @@ def execute_program(program: ProgramSpec, context: ExecutionContext) -> Selectio
                     {"params": node.params, **(result.details or {})},
                 )
             )
+            if step_callback is not None:
+                action = step_callback(node, tuple(traces), values)
+                if action not in (None, "continue"):
+                    raise ContractError(ErrorCode.INVALID_PROGRAM, "Lexec step requested stop",
+                                        node_id=node.id, action=str(action))
             if result.problem is not None:
                 return SelectionResult(
                     "infeasible",

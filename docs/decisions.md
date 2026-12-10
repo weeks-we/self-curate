@@ -354,3 +354,108 @@ must be re-tokenized, while original download assets are reusable.
 
 
 2026-12-02: User-authorized live Go connectivity passed: model catalog and tiny DeepSeek/Haiku requests HTTP 200, both OK; usage reported billing_source=go and cost=0. Evidence: runs/go-connectivity-20261202-112440/results.json. Actual responses required conservative catalog multiplier reservation and nested usage.opencode preservation; adapters corrected. No selection/training or Claude CLI run.
+
+
+## 2026-12-06 EXP002 tri-role evidence contract
+
+The deterministic executor owns sample-flow facts; agents may only query bounded, role-whitelisted tools. Flows bind run/branch/round/attempt, execution/program/context/snapshot, base/reference model, tokenizer/template, budget/quality and final BatchManifest; per-sample metric cells retain their actual model/spec/provenance. Published traces and reports are checksummed and resumed by validation, never by resampling or overwriting evidence.
+
+Lexec returns structured diagnostics and may request recomputation only through an authorized service/budget. Leval investigates validity, denominator/change, output failures, actual exposure, screening path and evidence gaps; it reports hypotheses and unresolved questions and never turns correlation into causality. NICE excluded-sample influence is explicitly not claimed unless computed. Lopt must cite a report before revising a complete ProgramSpec; V0/V1 remain frozen with no round policy or accept/rollback. Every role keeps an independent history and task state; tool catalog and operation manual are versioned. Server V3 preflight refuses missing assets and never falls back to local_tiny.
+
+2026-12-06 final evidence acceptance: role manuals, tool catalog identity, task states, flow/report checksums, dry-run separate identity, and server V3 preflight are now wired; local checks are recorded in runs/evidence-final-checks5.log and runs/evidence-verify-short4.log. Real role clients/models/GPU/API remain site acceptance.
+
+
+## 2026-12-06 EXP002 server V3, unified manuals, interactive investigation, context budget
+
+Server V3 is split into a non-executing `preflight_server_v3_bundle` and a
+`run_server_v3_bundle` that consumes an explicit site factory after preflight.
+The site supplies assets and service bindings (backend, trainer, dev evaluator,
+role client, refresh, acceptance); the core Lopt -> Lexec -> BatchManifest ->
+candidate evaluation -> Leval -> Lopt revision -> outer train/acceptance flow
+remains in the project. Missing site/assets are grouped and refused; no
+`local_tiny` fallback is selected by the production path. A `test_profile` is
+explicit, recorded and synthetic.
+
+Role templates, operation manuals and protocols are composed by one path for
+both `default_prompts()` and `load_prompts()`; the system prompt actually sent
+contains the manual, and prompt identity includes the manual revision/content
+hash. `configs/ordinary/prompts/prompts.lock.json` freezes the files.
+
+Formal V3 investigation uses `LexecSession` inside the real execution loop and
+`LevalSession` over bounded role tools. Agents choose tools/observations; code
+owns permissions, budgets, state and fact/citation validation. The deterministic
+`investigate()` remains a tool/test baseline, not the formal autonomous path.
+`LoptEvidenceRunner` consumes a validated report through the Lopt
+`inner_revision` task and validates a complete child ProgramSpec, parent,
+citations, hypothesis, expected flow change and approved metric. Rule-based
+revision is only an explicit test double; strict server policy stops on invalid
+evidence revisions. The context packer covers system/manual/protocol, tool
+definitions, task state, history and output reserve, reduces in a fixed order,
+and re-binds the tokenizer/counter/policy on restore.
+
+Local evidence: `runs/server-v3-harness25.log` exercises the real
+SmolSharedRoleClient/ToolCallingAgent over a scripted local HTTP endpoint,
+including manual identity, Lexec/Leval tool round trips, evidence revision,
+resume and interruption recovery. `runs/tri-role-evidence27.log`,
+`runs/v3-evidence19.log`, `runs/server-final-checks4.log` (33/33) and
+`runs/server-verify-short4.log` (12/12) are CPU/mock/synthetic only.
+
+
+## 2026-12-06 request/tool/mode contract
+
+A model request may only be sent after `TokenAccount.check` has counted the
+actual messages (including the harness/role/manual/protocol system prompt and
+all tool calls/observations), actual tool schemas, the actual `max_tokens`, and
+the recorded margin. A real chat tokenizer/template is used when supplied;
+otherwise the receipt explicitly says `chars_div_3` and `exact=false`. Output
+reserve must equal the client `max_tokens`; a mismatch is refused. Tool results
+are bounded at the shared `LiveToolbox` entry and the full result is stored with
+a query reference.
+
+One persistent `ToolBudget` ledger covers native ToolCallingAgent calls and
+session-driven calls. Quota is reserved before execution, consumed by failures,
+shared across node/session/total scopes, replayed by request hash after restart,
+and never reset by resume. `final_answer` is recorded separately and does not
+consume the data-query quota. `request_recompute` is a side effect with its own
+dedupe and service/budget authorization.
+
+Formal server bundles reject any explicit proxy/fixture/local/mock/tiny/synthetic
+site declaration. `test_profile=true` is the only path that permits them, and
+its preflight/report/run-profile/artifacts are marked synthetic. Formal dev
+results must explicitly deny synthetic output; test-profile results must
+explicitly declare it. The run profile is persisted and checked on resume, so a
+test run cannot be resumed as a formal run.
+
+Evidence: `runs/budget-tools-modes7.log`, `runs/native-tool-budget6.log`,
+`runs/context-harness4.log`, `runs/server-budget8.log`,
+`runs/final-budget4.log` (34/34), `runs/verify-budget4.log` (13/13). CPU/mock/
+synthetic only; no real model/GPU/API/container.
+
+
+2026-12-07: Fixed UDS _save_checkpoint override to match the pinned Trainer two-argument API (model, trial). Parent checkpoint save completes before per-rank selector state publication. CPU explicit-stub contract check runs/check_uds_save_signature.py passed, including internal save TypeError propagation without retry or state publication; check_uds_geometry.py and git diff --check passed. Local base interpreter lacks transformers; real HF checkpoint serialization and multi-rank FSDP2 restore remain server acceptance.
+
+
+
+## 2026-12-07 side-effect operation identity and count exactness
+
+Side-effect tools carry a stable operation ID generated at first reservation and
+persisted with the normalized request/hash/scope/identity. Recovery queries the
+service receipt before any retry: completed records are verified and replayed;
+running records stay on the same operation; only service-confirmed
+`not_executed` may resubmit the same ID; unknown, failed-confirmed and legacy
+records without an ID are blocked, not regenerated. New authorization requires
+`new_operation=True`. Failed-before-execution, failed-confirmed and unknown are
+distinct ledger states; consumed quota and recompute authorization survive
+resume. Legacy callables without query/idempotency are allowed one new
+submission and are blocked on uncertainty.
+
+Token accounting records method, value and exactness separately for messages,
+tool schemas and protocol overhead. Chat-template success can make messages
+exact, but char-estimated tool schemas keep overall `exact=false`. Tokenizer
+failure is controlled by explicit `fallback=error|estimate`; fallback receipts
+carry a sanitized reason and `fallback_used=true`. Restore keeps the same
+strategy and identity.
+
+Evidence: `runs/side-effect-recovery9.log`, `runs/budget-tools-modes10.log`,
+`runs/native-side-effect-final.log`, `runs/context-side-effect-final.log`,
+`runs/server-side-effect-final.log`, `runs/final-side-effect3.log` (35/35).

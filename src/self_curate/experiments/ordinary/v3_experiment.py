@@ -183,6 +183,10 @@ class V3Runner:
                             score = getattr(getattr(candidate, "validation", None), "total_value", None)
                     record = {"round": round_index, "attempt": attempt,
                               "search_status": getattr(result, "status", None),
+                              "flow_path": getattr(result, "flow_path", None),
+                              "flow_id": getattr(result, "flow_id", None),
+                              "lexec_path": getattr(result, "lexec_path", None),
+                              "leval_path": getattr(result, "leval_path", None),
                               "candidate": None if candidate is None else {
                                   "batch": candidate.request.batch.to_dict(),
                                   "batch_id": candidate.request.batch.batch_id,
@@ -231,11 +235,16 @@ class V3Runner:
             if decision["outcome"] == "accept":
                 self.current = trained["model_ref"]
             self.exposed.update(batch.training_order)
+            best_attempt = next(a for a in self.attempts
+                                if a["round"] == round_index and a["candidate"]
+                                and a["candidate"]["batch_id"] == batch.batch_id)
             self.rounds.append({"round": round_index, "batch_id": batch.batch_id,
+                                "program_hash": policy["program"].recipe_hash,
+                                "evidence_report": best_attempt.get("leval_path"),
+                                "flow_id": best_attempt.get("flow_id"),
                                 "training_order": list(batch.training_order),
                                 "inner_attempts": self.protocol.max_inner_attempts,
-                                "best_attempt": next(a["attempt"] for a in self.attempts
-                                                      if a["round"] == round_index and a["candidate"] and a["candidate"]["batch_id"] == batch.batch_id),
+                                "best_attempt": best_attempt["attempt"],
                                 "model_before": trained.get("model_before"),
                                 "model_after": self.current,
                                 "decision": decision["outcome"], "decision_evidence": decision.get("evidence"),

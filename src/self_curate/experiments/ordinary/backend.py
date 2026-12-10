@@ -280,7 +280,8 @@ class ServerBackend:
                 if self.processes[index].poll() is not None:
                     self.stop();raise RuntimeError('vLLM startup failed; inspect per-replica logs')
                 try:
-                    with urllib.request.urlopen(f'http://127.0.0.1:{getattr(self,'port_base',8000)+index}/health',timeout=2):
+                    port=getattr(self,'port_base',8000)+index
+                    with urllib.request.urlopen('http://127.0.0.1:%d/health' % port,timeout=2):
                         remaining.remove(index)
                 except OSError:pass
             time.sleep(1)

@@ -1,6 +1,7 @@
 """One frozen model client, fixed role prompts, and independent role histories."""
 
 from dataclasses import dataclass, replace
+import json
 from pathlib import Path
 from threading import RLock
 from time import perf_counter
@@ -25,6 +26,7 @@ from self_curate.contracts.types import integer, require, text
 from self_curate.contracts.workflow import finite
 from self_curate.data.pool import _publish, _staging_directory, write_json, file_sha256
 from .prompts import ROLES, PromptTemplate, default_prompts
+from .context import ContextPolicy, char_token_counter, pack_role_context, tool_token_estimate
 from .history import RoleHistory
 from .client import SharedModelClient
 from .scope import RoleScope, parse_role_scope, infer_scope
@@ -77,6 +79,12 @@ class RoleRuntime:
         backend: str,
         history_window: int = 8,
         attempt_id=None,
+        tool_names=None,
+        task_states=None,
+        context_token_budget=None,
+        token_counter=None,
+        context_policy=None,
+        tool_definitions=None,
     ):
         require(isinstance(model, ModelRef), "Expected pinned ModelRef")
         text(session_id, "session_id")
@@ -109,6 +117,39 @@ class RoleRuntime:
         self._backend = backend
         self._attempt_id = attempt_id
         self._scope = RoleScope()
+        self._task_states = {role: dict((task_states or {}).get(role) or {}) for role in ROLES}
+        if context_policy is None and context_token_budget is not None:
+            context_policy = ContextPolicy(limit=int(context_token_budget))
+        elif context_policy is not None and not isinstance(context_policy, ContextPolicy):
+            context_policy = ContextPolicy(**dict(context_policy))
+        if context_policy is not None and context_policy.counter_kind is None:
+            context_policy = replace(
+                context_policy,
+                counter_kind=getattr(token_counter or char_token_counter, "kind", "callable"),
+            )
+        client_max = getattr(client, "max_tokens", None)
+        if context_policy is not None and client_max is not None:
+            require(
+                int(client_max) == int(context_policy.output_reserve),
+                "Context output reserve differs from the client max_tokens",
+                ErrorCode.INVALID_CONFIG,
+                context_output_reserve=context_policy.output_reserve,
+                client_max_tokens=client_max,
+            )
+        self._context_policy = context_policy
+        self._context_token_budget = (
+            None if context_policy is None else int(context_policy.limit)
+        )
+        self._token_counter = token_counter or (
+            char_token_counter if context_policy is not None else None
+        )
+        self._tool_definitions = {
+            role: list((tool_definitions or {}).get(role) or ()) for role in ROLES
+        }
+        self._tool_names = {
+            role: tuple(TOOL_NAMES[role]) + tuple((tool_names or {}).get(role, ()))
+            for role in ROLES
+        }
         self._prompts = MappingProxyType(templates)
         self._window = history_window
         self._histories = {
@@ -172,6 +213,15 @@ class RoleRuntime:
     @property
     def shared_client(self):
         return self._client
+
+    def set_task_state(self, role, state):
+        require(role in ROLES and isinstance(state, dict), "Invalid role task state")
+        with self._lock:
+            self._task_states[role] = json.loads(canonical_json(state))
+
+    def task_state(self, role):
+        require(role in ROLES, "Unknown role")
+        return dict(self._task_states[role])
 
     def namespace(self, role):
         require(role in ROLES, "Unknown role")
@@ -281,16 +331,36 @@ class RoleRuntime:
             work = load_json(canonical_json(work))
             history = self._histories[role].context(self._window)
             system = self._prompts[role].render()
-            payload = {
-                "schema": "role-work-v1",
-                "role": role,
-                "session_id": self._session_id,
-                "model_ref": self._model.to_dict(),
-                "memory_namespace": self.namespace(role),
-                "prompt_hash": self._prompts[role].prompt_hash,
-                "work": work,
-                "history": history,
-            }
+            if self._context_policy is None:
+                payload = {
+                    "schema": "role-work-v1",
+                    "role": role,
+                    "session_id": self._session_id,
+                    "model_ref": self._model.to_dict(),
+                    "memory_namespace": self.namespace(role),
+                    "prompt_hash": self._prompts[role].prompt_hash,
+                    "work": work,
+                    "history": history,
+                    "task_state": self.task_state(role),
+                }
+                decision = None
+                history = payload["history"]
+            else:
+                payload, decision = pack_role_context(
+                    role=role,
+                    system_prompt=system,
+                    work=work,
+                    history=history,
+                    task_state=self.task_state(role),
+                    namespace=self.namespace(role),
+                    prompt_hash=self._prompts[role].prompt_hash,
+                    model_ref=self._model.to_dict(),
+                    session_id=self._session_id,
+                    context_policy=self._context_policy,
+                    counter=self._token_counter,
+                    tool_definitions=self._tool_definitions.get(role),
+                )
+                history = payload["history"]
             call_id = self._begin(
                 role,
                 "model",
@@ -300,6 +370,7 @@ class RoleRuntime:
                     "history_call_ids": [v["call_id"] for v in history],
                     "history_hash": digest(history),
                     "timeout_seconds": timeout_seconds,
+                    "context_budget": decision,
                 },
             )
             usage = ResourceUsage()
@@ -379,7 +450,7 @@ class RoleRuntime:
 
     def run_tool(self, role, tool, work, function, summarize):
         require(
-            role in ROLES and tool in TOOL_NAMES[role],
+            role in ROLES and tool in self._tool_names.get(role, ()),
             "Tool is not allowed for this role",
         )
         require(type(work) is dict, "Tool work must be JSON object")
@@ -499,6 +570,11 @@ class RoleRuntime:
                 "history_window": self._window,
                 "prompts": {r: self._prompts[r].to_dict() for r in ROLES},
                 "prompt_hashes": {r: self._prompts[r].prompt_hash for r in ROLES},
+                "tool_names": {r: list(self._tool_names[r]) for r in ROLES},
+                "task_states": {r: self._task_states[r] for r in ROLES},
+                "context_token_budget": self._context_token_budget,
+                "context_policy": None if self._context_policy is None else self._context_policy.to_dict(),
+                "tool_definitions": {r: self._tool_definitions[r] for r in ROLES},
             }
             payloads = {
                 "session.json": meta,
@@ -531,6 +607,8 @@ class RoleRuntime:
         expected_attempt_id=None,
         expected_backend=None,
         expected_scope=None,
+        token_counter=None,
+        expected_context_policy=None,
     ):
         try:
             return cls._restore(
@@ -542,6 +620,8 @@ class RoleRuntime:
                 expected_attempt_id=expected_attempt_id,
                 expected_backend=expected_backend,
                 expected_scope=expected_scope,
+                token_counter=token_counter,
+                expected_context_policy=expected_context_policy,
             )
         except ContractError:
             raise
@@ -571,6 +651,8 @@ class RoleRuntime:
         expected_attempt_id=None,
         expected_backend=None,
         expected_scope=None,
+        token_counter=None,
+        expected_context_policy=None,
     ):
         require(isinstance(expected_model, ModelRef), "Expected pinned ModelRef")
         root = Path(path)
@@ -602,7 +684,8 @@ class RoleRuntime:
                 "prompts",
                 "prompt_hashes",
             ),
-            ("scope",),
+            ("scope", "tool_names", "task_states", "context_token_budget",
+             "context_policy", "tool_definitions"),
         )
         for name, expected in (
             ("session_id", expected_session_id),
@@ -636,10 +719,26 @@ class RoleRuntime:
             "revision",
             "instructions",
             "input_format",
+            "tasks_config",
+            "task_ids",
+            "manual_id",
+            "manual_revision",
+            "manual_hash",
         )
-        prompts = {
-            r: PromptTemplate(**fields(meta["prompts"][r], prompt_keys)) for r in ROLES
-        }
+        prompts = {}
+        for r in ROLES:
+            raw = fields(
+                meta["prompts"][r],
+                ("schema_version", "role", "template_id", "revision"),
+                tuple(k for k in prompt_keys if k not in ("schema_version", "role", "template_id", "revision")),
+            )
+            raw["task_ids"] = tuple(raw.get("task_ids") or ())
+            raw.setdefault("instructions", "")
+            raw.setdefault("input_format", "role-work-v1")
+            raw["manual_id"] = raw.get("manual_id") or ""
+            raw["manual_revision"] = raw.get("manual_revision") or ""
+            raw["manual_hash"] = raw.get("manual_hash") or ""
+            prompts[r] = PromptTemplate(**raw)
         require(
             {r: prompts[r].prompt_hash for r in ROLES} == meta["prompt_hashes"],
             "Prompt protocol identity changed",
@@ -651,6 +750,26 @@ class RoleRuntime:
                 "History prompt configuration changed",
                 ErrorCode.STALE_CACHE,
             )
+        meta_policy = meta.get("context_policy")
+        policy = None if meta_policy is None else ContextPolicy(**dict(meta_policy))
+        if policy is not None:
+            if token_counter is None:
+                raise ContractError(
+                    ErrorCode.INVALID_CONFIG,
+                    "Restoring a budgeted role session requires the token counter/tokenizer",
+                    session_id=meta["session_id"],
+                )
+            if expected_context_policy is not None:
+                expected = (
+                    expected_context_policy.to_dict()
+                    if isinstance(expected_context_policy, ContextPolicy)
+                    else dict(expected_context_policy)
+                )
+                require(
+                    {k: policy.to_dict().get(k) for k in expected} == expected,
+                    "History context budget/policy changed",
+                    ErrorCode.STALE_CACHE,
+                )
         runtime = cls(
             client,
             model=expected_model,
@@ -659,6 +778,12 @@ class RoleRuntime:
             backend=meta["backend"],
             history_window=meta["history_window"],
             attempt_id=meta["attempt_id"],
+            tool_names=meta.get("tool_names"),
+            task_states=meta.get("task_states"),
+            context_token_budget=meta.get("context_token_budget"),
+            token_counter=token_counter,
+            context_policy=policy,
+            tool_definitions=meta.get("tool_definitions"),
         )
         for role in ROLES:
             history = RoleHistory.from_dict(

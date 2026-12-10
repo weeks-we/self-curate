@@ -1,0 +1,12 @@
+{
+  "schema_version": "1",
+  "frozen": true,
+  "revision": "exp002-role-prompt-2026-12-06",
+  "composition": "role template + role_manuals.json + PROTOCOLS -> PromptTemplate.render()",
+  "files": {
+    "lexec.json": "9e9c1e49d2978f06194a2ecb1d68f58a4e713ef0e12d3c5120d0b0ad511e5acf",
+    "leval.json": "6a021c46b6ffb33f82973d4b6caf3faa171f7b6f397d79809fccc249817fb55c",
+    "lopt.json": "956d6ad30c663ce7a26ca4c1f93ef8a07f7b7f5ac1d4de8bb7157486a898bb11",
+    "role_manuals.json": "c4fec60a293f9b878495c54c3e5d5808db59d750e954909e8cbd51b64ac525c4"
+  }
+}
