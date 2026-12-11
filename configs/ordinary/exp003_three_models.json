@@ -1,0 +1,211 @@
+{
+  "schema": "ordinary-exp003-three-model-v1",
+  "status": "user_recipe_confirmed_local_code_complete_server_pending",
+  "approved": false,
+  "models": {
+    "qwen3_4b": {
+      "hf": "Qwen/Qwen3-4B",
+      "revision": "1cfa9a7208912126459214e8b04321603b3df60c",
+      "family": "qwen3",
+      "thinking": false,
+      "tool_parser": "qwen3_xml"
+    },
+    "llama8b": {
+      "hf": "meta-llama/Llama-3.1-8B-Instruct",
+      "revision": "0e9e39f249a16976918f6564b8830bc894c89659",
+      "family": "llama3",
+      "thinking": false,
+      "tool_parser": "llama3_json"
+    },
+    "mistral7b": {
+      "hf": "mistralai/Mistral-7B-Instruct-v0.3",
+      "revision": "c170c708c41dac9275d15a8fff4eca08d52bab71",
+      "family": "mistral",
+      "thinking": false,
+      "tool_parser": "mistral"
+    }
+  },
+  "seed": 42,
+  "global_batch_size": 32,
+  "max_length": 8192,
+  "training": {
+    "method": "full",
+    "parameter_scope": "all_parameters_including_embeddings_and_lm_head",
+    "master_parameter_dtype": "float32",
+    "forward_dtype": "bfloat16",
+    "bf16": true,
+    "weight_decay": 0.01,
+    "warmup_ratio": 0.03,
+    "lr_scheduler_type": "cosine",
+    "adam_beta1": 0.9,
+    "adam_beta2": 0.999,
+    "adam_epsilon": 1e-08,
+    "max_grad_norm": 1.0,
+    "micro_batch_size": 4,
+    "gradient_accumulation_steps": 8,
+    "fsdp": "native_transformers_fsdp2",
+    "save_strategy": "epoch",
+    "supervision_policy": "last_assistant_only_v1",
+    "learning_rates": [
+      5e-06,
+      1e-05
+    ],
+    "global_batch_size": 32,
+    "max_length": 8192,
+    "project_training_columns": true
+  },
+  "old_data": {
+    "models": [
+      "llama8b",
+      "mistral7b"
+    ],
+    "domains": [
+      "coding",
+      "math",
+      "if"
+    ],
+    "methods": {
+      "random10": 2,
+      "random20": 2,
+      "random30": 2,
+      "full": 1
+    },
+    "learning_rates": [
+      5e-06,
+      1e-05
+    ],
+    "epoch_reporting": "last_epoch_only",
+    "branches": 48
+  },
+  "new_data": {
+    "models": [
+      "qwen3_4b",
+      "llama8b",
+      "mistral7b"
+    ],
+    "domains": [
+      "coding",
+      "math",
+      "if"
+    ],
+    "methods": {
+      "random10": 2,
+      "random20": 2,
+      "full": 1
+    },
+    "learning_rates": [
+      5e-06,
+      1e-05
+    ],
+    "epoch_reporting": "every_epoch",
+    "target_unique_problems_per_domain": 100000,
+    "branches": 54,
+    "sampling": {
+      "seed": 42,
+      "target_per_domain": 100000,
+      "skill_labels_required": false,
+      "coding": {
+        "stratum": "domain",
+        "preserve": [
+          "generation_algorithm",
+          "llm_judgement",
+          "unit_tests",
+          "tests_execution_status",
+          "average_test_score"
+        ]
+      },
+      "math": {
+        "stratum": "problem_source",
+        "deduplicate": "problem; deterministic single answer",
+        "preserve": [
+          "expected_answer"
+        ]
+      },
+      "if": {
+        "stratum": "single/multi + user_turn_count",
+        "preserve": "complete history; native from/value roles"
+      },
+      "allocation": "proportional largest remainder; stable hash within stratum; same-stratum overlength replacement",
+      "isolation": "benchmark manifest task files; transitive family-held-out development",
+      "length": "all three tokenizers <=8192; no truncation"
+    }
+  },
+  "benchmarks": {
+    "coding": [
+      "livecodebench",
+      "mbpp_plus",
+      "bigcodebench"
+    ],
+    "math": [
+      "aime25",
+      "aime26",
+      "olympiad",
+      "gsm_plus",
+      "hmmt_feb_2026"
+    ],
+    "if": [
+      "ifbench",
+      "multi_if",
+      "ifscale"
+    ]
+  },
+  "benchmark_epochs": {
+    "old_data": "last_epoch_only",
+    "new_data": "every_epoch"
+  },
+  "initial_before_sft": true,
+  "select_checkpoint_on_benchmark": false,
+  "shared_question_ids_across_models": true,
+  "raw_base_start_per_branch": true,
+  "no_random05": true,
+  "optional_controls": {
+    "global64_llama_old_coding_full": {
+      "status": "separate_optional_config"
+    },
+    "global64_llama_new_coding_random10": {
+      "status": "separate_optional_config"
+    }
+  },
+  "note": "No final benchmark may enter framework optimization context.",
+  "sampling_metrics": {
+    "aime25": {
+      "status": "confirmed",
+      "samples": 8,
+      "pass_k": [
+        8
+      ],
+      "primary": "pass@8",
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "seed": 42,
+      "include_greedy": true,
+      "sampling_parameter_basis": "ADE-inspired shared stochastic evaluation protocol; non-thinking adaptation explicitly disclosed"
+    },
+    "aime26": {
+      "status": "confirmed",
+      "samples": 8,
+      "pass_k": [
+        8
+      ],
+      "primary": "pass@8",
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "seed": 42,
+      "include_greedy": true,
+      "sampling_parameter_basis": "ADE-inspired shared stochastic evaluation protocol; non-thinking adaptation explicitly disclosed"
+    },
+    "hmmt_feb_2026": {
+      "status": "confirmed",
+      "samples": 8,
+      "pass_k": [
+        8
+      ],
+      "primary": "pass@8",
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "seed": 42,
+      "include_greedy": true,
+      "sampling_parameter_basis": "ADE-inspired shared stochastic evaluation protocol; non-thinking adaptation explicitly disclosed"
+    }
+  }
+}

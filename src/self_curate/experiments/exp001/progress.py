@@ -40,7 +40,8 @@ class Progress:
             **details,
         )
         atomic_json(self.output / "progress.json", value)
-        with (self.output / "progress.jsonl").open("a", encoding="utf-8") as stream:
+        from self_curate.experiments.fileappend import open_private_append
+        with open_private_append(self.output / "progress.jsonl") as stream:
             stream.write(canonical_json(value) + "\n")
         if self.console:
             count = str(completed) if total is None else f"{completed}/{total}"

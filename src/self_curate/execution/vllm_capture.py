@@ -66,14 +66,19 @@ def install_capture(engine_class,root):
                     ids=list(output.token_ids)
                     if delta:tokens.setdefault(output.index,[]).extend(ids)
                     else:tokens[output.index]=ids
+                    tokens.setdefault('_finish',{})[output.index]=getattr(output,'finish_reason',None)
                 if result.finished:
-                    require(prompt_ids is not None and set(tokens)=={0},
+                    require(prompt_ids is not None and set(tokens)-{'_finish'}=={0},
                             'Capture requires one text generation with actual prompt IDs')
+                    finish=tokens.get('_finish',{}).get(0)
+                    require(finish in ('stop','length'),
+                            'Generation finished without a valid stop/length reason')
                     path=capture_path(root,request_id)
                     require(not path.exists(),'Engine request ID reused')
                     atomic_json(path,{'schema_version':'vllm-native-capture-v1','request_id':request_id,
                         'model_alias':getattr(lora,'lora_name',None),'prompt_token_ids':prompt_ids,
-                        'generated_token_ids':tokens[0],'complete':True,'started_at':started,
+                        'generated_token_ids':tokens[0],'complete':True,
+                        'finish_reason':finish,'started_at':started,
                         'seed':seed,'effective_generation':REQUEST_GENERATION.get(),
                         'effective_sampling':{k:getattr(sampling_params,k,None) for k in ('temperature','top_p','top_k','min_p','presence_penalty','repetition_penalty')},'vllm_version':'0.22.0','token_origin':'engine_request_output'})
                     complete=True

@@ -99,6 +99,12 @@ def match_training_checkpoint(spec):
         if folder.is_symlink() or not folder.resolve().is_relative_to(root) or not folder.name[11:].isdigit():
             raise ValueError('Unsafe or malformed resume checkpoint')
         candidates.append((int(folder.name[11:]),folder))
+    # A native save interrupted before the cost publication marker is not a
+    # committed checkpoint. Keep it untouched here; the trainer quarantines it
+    # on resume and uses the last complete save. Published corruption still fails.
+    candidates=[(step,folder) for step,folder in candidates if (folder/'training-cost.json').is_file()]
+    if not candidates:
+        raise ValueError('No published checkpoint to resume; incomplete saves retained, no silent restart')
     step, folder = max(candidates)
     state = read(folder/'trainer_state.json');cost = read(folder/'training-cost.json')
     if state.get('global_step') != step or cost.get('global_step') != step:
@@ -263,8 +269,8 @@ class ServerBackend:
                      '--tensor-parallel-size','1','--max-model-len',str(cfg['max_model_len']),
                      '--max-num-seqs',str(cfg['max_num_seqs_per_replica']),
                      '--gpu-memory-utilization',str(cfg['gpu_memory_utilization']),
-                     '--enable-auto-tool-choice','--tool-call-parser',parser,
                      '--max-num-batched-tokens',str(cfg.get('max_num_batched_tokens',8192))]
+            if cfg.get('enable_tool_calling',True):command+=['--enable-auto-tool-choice','--tool-call-parser',parser]
             if cfg.get('enable_chunked_prefill',True):command+=['--enable-chunked-prefill']
             if model['adapter']:
                 command+=['--enable-lora','--max-lora-rank',str(cfg.get('max_lora_rank',64))]

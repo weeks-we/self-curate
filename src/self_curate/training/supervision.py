@@ -1,14 +1,27 @@
 """Ordinary SFT supervision contract; shared M1 payload masks stay unchanged."""
 
 SUPERVISION_POLICY = "assistant-payload-and-template-eos-v2"
+LAST_ASSISTANT_POLICY = "last_assistant_only_v1"
+POLICIES = (SUPERVISION_POLICY, LAST_ASSISTANT_POLICY)
 
 
 def training_config(config):
     value = dict(config)
     policy = value.get("supervision_policy", SUPERVISION_POLICY)
-    if policy != SUPERVISION_POLICY:
+    if policy not in POLICIES:
         raise ValueError("Unsupported ordinary SFT supervision policy: " + str(policy))
     value["supervision_policy"] = policy
+    value["supervision_policy_version"] = "ordinary-supervision-v1"
+    parameterization = value.get("parameterization", "full")
+    if parameterization not in ("full", "lora"):
+        raise ValueError("parameterization must be full or lora")
+    if parameterization == "lora":
+        lora = dict(value.get("lora") or {})
+        if (type(lora.get("rank")) is not int or lora["rank"] < 1
+                or type(lora.get("alpha")) is not int or lora["alpha"] < 1
+                or not lora.get("target_modules")):
+            raise ValueError("LoRA needs explicit rank/alpha/target_modules")
+        value["lora"] = lora
     return value
 
 

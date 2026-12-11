@@ -85,7 +85,9 @@ def ordinary(cfg):
 
 
 def nice(main,cfg):
-    if main.get('model') not in ('qwen9b','qwen3_4b') or cfg['model']!=main['model'] or cfg['domain']!='coding':
+    extension = main.get('experiment') == 'exp003_llama_old_coding_nice_control'
+    supported = ('llama8b',) if extension else ('qwen9b','qwen3_4b')
+    if main.get('model') not in supported or cfg['model']!=main['model'] or cfg['domain']!='coding':
         raise ValueError('NICE needs the main experiment model and coding domain')
     if cfg['selection']!='bottom_and_top_no_middle' or cfg['learning_rates_from']!='exp001.training.learning_rates':
         raise ValueError('NICE selection/LR source mismatch')
@@ -99,7 +101,7 @@ def nice(main,cfg):
         raise ValueError('Unsupported NICE adapter/distributed/data configuration')
     if t['epochs']!=1 or t['global_batch_size']!=8 or t['micro_batch_size']*t['world_size']*t['gradient_accumulation_steps']!=8:
         raise ValueError('NICE one epoch/effective batch8 mismatch')
-    fractions=[1/3,2/3,1.0]
+    fractions=[1.0] if extension else [1/3,2/3,1.0]
     if cfg['checkpoint_fractions']!=fractions or t['save_at_fractions']!=fractions:
         raise ValueError('NICE three progress schedules differ')
     if t['save_strategy']!='no' or t['save_only_model'] is not False or t['save_total_limit']<3:
@@ -121,7 +123,8 @@ def nice(main,cfg):
     if s.get('subtask_aggregation')!='max':raise ValueError('Each NICE development question is a subtask; max aggregation required')
     warm=cfg.get('warmup',{})
     if warm.get('enabled') and (warm['epochs']!=4 or warm['candidate_fraction']!=.2 or warm['scoring_checkpoints']!='last_only' or warm['reset_selected_training_to_base'] is not True):raise ValueError('Unsupported NICE warmup protocol')
-    if e['benchmarks']!=main['evaluation']['benchmarks']['coding'] or e['checkpoints']!='all_three_progress_points' or e['task_set']!='same_20_development_tasks_diagnostic_only' or e['checkpoint_selection']!='none_report_all_final_primary':
+    checkpoint_mode = 'final_only' if extension else 'all_three_progress_points'
+    if e['benchmarks']!=main['evaluation']['benchmarks']['coding'] or e['checkpoints']!=checkpoint_mode or e['task_set']!='same_20_development_tasks_diagnostic_only' or e['checkpoint_selection']!='none_report_all_final_primary':
         raise ValueError('NICE evaluation scope disagrees with implemented workflow')
     if b['train'] is not False or b['evaluate'] is not False or b['reward']!='unit_weight_for_backward_probe_not_task_success' or b['rollouts_per_task']!=1:
         raise ValueError('B must remain a unit-weight backward-only probe')

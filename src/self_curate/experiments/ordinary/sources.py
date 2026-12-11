@@ -6,7 +6,57 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.request import urlopen
 from urllib.parse import urlencode
-from .common import digest, read, write, jsonl, sha
+from .common import digest, read, write, jsonl, sha, run_id
+
+
+def check_access(lock, output, *, include_models=False, storage=None):
+    """Preparation-only HEAD checks; no weight/data bodies or credentials in reports."""
+    from huggingface_hub import HfApi, get_token, hf_hub_url, get_hf_file_metadata, snapshot_download
+    verify_lock(lock)
+    token=get_token();api=HfApi(token=token);results={}
+    for name,spec in lock['sources'].items():
+        if spec['kind']=='git' or (spec['kind']=='model' and not include_models):continue
+        row={'repo':spec['repo'],'revision':spec['revision'],'kind':spec['kind']}
+        if storage:
+            try:
+                cached=snapshot_download(spec['repo'],repo_type=spec['kind'],revision=spec['revision'],cache_dir=Path(storage)/'hf',allow_patterns=spec.get('allow_patterns'),local_files_only=True)
+                from .preparation_check import source_problem
+                # Presence of one Parquet shard does NOT prove a wildcard dataset
+                # snapshot is complete. Let snapshot_download reconcile its remote
+                # inventory; it reuses existing bytes rather than redownloading.
+                patterns=spec.get('allow_patterns',[])
+                if isinstance(patterns,str):patterns=[patterns]
+                wildcard_dataset=spec['kind']=='dataset' and (not patterns or any(any(c in p for c in '*?[') for p in patterns))
+                standard_model=spec['kind']!='model' or bool(list(Path(cached).glob('*.safetensors.index.json'))) or (Path(cached)/'model.safetensors').is_file()
+                if not wildcard_dataset and standard_model and source_problem(spec,cached) is None:
+                    results[name]={**row,'status':'local_ready','path':str(Path(cached).resolve())};continue
+            except Exception:
+                pass  # Missing/incomplete local snapshot needs an actual remote permission check.
+        try:
+            info=api.repo_info(spec['repo'],repo_type=spec['kind'],revision=spec['revision'])
+            if info.sha!=spec['revision']:raise ValueError('Pinned revision differs')
+            import fnmatch
+            files=[s.rfilename for s in info.siblings]
+            patterns=spec.get('allow_patterns')
+            if patterns:
+                if isinstance(patterns,str):patterns=[patterns]
+                files=[f for f in files if any(fnmatch.fnmatch(f,p) for p in patterns)]
+            # Repository metadata may be public even when the model weights are gated.
+            priority=('.safetensors','.bin') if spec['kind']=='model' else ('.parquet','.jsonl','.json','.csv')
+            probe=next((f for suffix in priority for f in sorted(files) if f.endswith(suffix)),None)
+            if not probe:raise ValueError('No required downloadable payload found')
+            get_hf_file_metadata(hf_hub_url(spec['repo'],probe,repo_type=spec['kind'],revision=spec['revision']),token=token)
+            results[name]={**row,'status':'remote_accessible','gated':getattr(info,'gated',None),'probe_file':probe}
+        except Exception as exc:
+            status=getattr(getattr(exc,'response',None),'status_code',None)
+            # Do not serialize exception text, headers, tokens, or signed redirect URLs.
+            results[name]={**row,'status':'blocked','error_type':type(exc).__name__,'http_status':status,
+                           'remedy':'For gated models request access on HF with the token owner account; use HF_TOKEN with read/gated-repo permission. Check pinned revision, network and file availability otherwise.'}
+    report={'schema':'ordinary-source-access-v1','lock_hash':lock['lock_hash'],'token_present':bool(token),
+            'ready':all(r['status']!='blocked' for r in results.values()),'sources':results,
+            'scope':'HEAD/read permissions or complete local snapshot; not a complete download seal'}
+    write(output,report)
+    return report
 
 
 def resolve(registry, output):
@@ -23,7 +73,11 @@ def resolve(registry, output):
                                     capture_output=True, text=True, check=True, timeout=90)
             commit = result.stdout.split()[0]
         else:
-            info = api.repo_info(spec['repo'], repo_type=spec['kind'], revision=spec.get('revision', 'main'))
+            try:
+                info = api.repo_info(spec['repo'], repo_type=spec['kind'], revision=spec.get('revision', 'main'))
+            except Exception as exc:
+                status=getattr(getattr(exc,'response',None),'status_code',None)
+                raise ValueError('HF source resolution failed: '+name+' ('+type(exc).__name__+', HTTP '+str(status)+'). Check revision/network; gated Llama needs approved HF account and HF_TOKEN read permission.') from None
             commit = info.sha
         if not re.fullmatch('[0-9a-f]{40}', commit):
             raise ValueError('Source did not resolve to a commit: ' + name)
@@ -47,6 +101,10 @@ def download(lock, storage, *, include_models=False, bindings_output=None):
     verify_lock(lock)
     root = Path(storage)
     root.mkdir(parents=True, exist_ok=True)
+    access=check_access(lock,root/('source-access-'+run_id()+'-'+lock['lock_hash'][:12]+'.json'),include_models=include_models,storage=root)
+    if not access['ready']:
+        blocked=[key for key,value in access['sources'].items() if value['status']=='blocked']
+        raise ValueError('Source access blocked before download: '+', '.join(blocked)+'; see source-access report. Llama requires HF account approval and a read-permitted HF_TOKEN, not an inference API key.')
     results = {}
     for name, spec in lock['sources'].items():
         if spec['kind'] == 'model' and not include_models:
@@ -73,6 +131,9 @@ def download(lock, storage, *, include_models=False, bindings_output=None):
             if source_problem(spec,folder):raise ValueError('Incomplete grader checkout: '+name)
             results[name] = str(folder.resolve())
         else:
+            if access['sources'][name]['status']=='local_ready':
+                results[name]=access['sources'][name]['path']
+                continue
             path = snapshot_download(spec['repo'], repo_type=spec['kind'], revision=spec['revision'],
                                      cache_dir=root/'hf', allow_patterns=spec.get('allow_patterns'))
             from .preparation_check import source_problem

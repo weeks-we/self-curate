@@ -14,6 +14,7 @@ executing site; this module never asks an executor to write a Python factory.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -321,6 +322,22 @@ class LocalPolicy:
                 "final_benchmark_visible": False}
 
 
+class LocalRefreshResult:
+    """Same focused_context(template) semantics as RefreshResult."""
+
+    def __init__(self, records, *, round_index, skills):
+        self.records = tuple(records)
+        self.round_index = round_index
+        self.skills = tuple(skills)
+
+    @property
+    def eligible_ids(self):
+        return tuple(record.data_id for record in self.records)
+
+    def focused_context(self, template):
+        return replace(template, view=MetricView(self.records))
+
+
 class LocalRefresh:
     """Small production-shaped refresh boundary for the local bundle."""
 
@@ -333,8 +350,8 @@ class LocalRefresh:
     def __call__(self, *, model_ref, round_index, focus, excluded_ids):
         excluded = set(excluded_ids)
         eligible = tuple(r for r in self.records if r.data_id not in excluded)
-        return SimpleNamespace(focused_context={"round": round_index, "eligible_ids": [r.data_id for r in eligible],
-                                                 "skills": tuple(focus or self.skills)})
+        return LocalRefreshResult(eligible, round_index=round_index,
+                                  skills=tuple(focus or self.skills))
 
 
 class LocalAcceptance:
@@ -371,6 +388,62 @@ class LocalAcceptance:
                 "reason": "local deterministic threshold acceptance"}
 
 
+class EngineeringAcceptCompleted:
+    """Engineering-smoke acceptance: accept a completed valid checkpoint, not a score gate."""
+
+    synthetic = False
+
+    def __init__(self):
+        self.runtime = None
+        self.calls = []
+
+    def __call__(self, *, model_ref, trained, threshold, policy, round_index):
+        import math
+        model = trained.get("model_ref") or {}
+        identity = model.get("identity") or model.get("model_hash") or trained.get("model_hash")
+        if not identity:
+            raise ValueError("Engineering acceptance needs a completed model identity")
+        if trained.get("training_complete") is not True:
+            raise ValueError("Engineering acceptance needs a complete training receipt")
+        if trained.get("status") in ("failed", "cancelled", "unknown"):
+            raise ValueError("Engineering acceptance cannot accept an incomplete training status")
+        base_path = model.get("base_path") or model.get("adapter")
+        if base_path and not Path(base_path).exists():
+            raise ValueError("Engineering acceptance checkpoint path is missing")
+        cost = trained.get("cost_receipt")
+        if cost and (not Path(cost).is_file()
+                     or trained.get("cost_receipt_hash") != sha(cost)):
+            raise ValueError("Engineering acceptance cost receipt changed")
+        before = trained.get("dev_before")
+        after = trained.get("dev_after")
+        if before is None or after is None:
+            raise ValueError("Engineering acceptance needs before/after development values")
+        if not (math.isfinite(float(before)) and math.isfinite(float(after))):
+            raise ValueError("Engineering acceptance development value is non-finite")
+        improved = bool(float(after) >= float(before))
+        self.calls.append({"round": round_index, "identity": identity,
+                           "before": before, "after": after})
+        if self.runtime is not None:
+            from self_curate.contracts import ModelRef
+            ref = ModelRef(
+                base_model_id=self.runtime.model_ref.base_model_id,
+                revision=self.runtime.model_ref.revision,
+                weights_hash=identity, tokenizer=self.runtime.model_ref.tokenizer,
+                parameterization="full",
+            )
+            self.runtime.current_model_ref = ref
+            if model.get("base_path"):
+                self.runtime.store.register(ref.model_hash, model["base_path"])
+        return {
+            "outcome": "accept",
+            "evidence": {"acceptance_reason": "engineering_smoke_accept_completed",
+                         "before": before, "after": after, "improved": improved,
+                         "threshold_ignored": float(threshold),
+                         "synthetic": False, "round": round_index},
+            "reason": "engineering_smoke_accept_completed",
+        }
+
+
 class _EmptyBatch:
     def __init__(self, batch_id):
         self.batch_id = str(batch_id)
@@ -387,6 +460,7 @@ class V3BundleRuntime:
         self.bundle = bundle
         self.output = Path(output)
         self.resume = bool(resume)
+        self.test_profile = True
         self.pool = Path(bundle["pool"])
         rows = [json.loads(line) for line in (self.pool / "pool.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
         self.tokenization = FixtureTokenizationBackend(name=bundle.get("tokenizer_name", "exp002-v3-fixture"))
@@ -463,6 +537,25 @@ class V3BundleRuntime:
                                       records=rows, output=self.output)
         self.records_by_id = {row["id"]: row for row in rows}
 
+    def _accept(self, *, model_ref, trained, threshold, policy, round_index):
+        decision = (
+            self._site_acceptance(model_ref=model_ref, trained=trained,
+                                  threshold=threshold, policy=policy,
+                                  round_index=round_index)
+            if callable(self._site_acceptance)
+            else self._site_acceptance(model_ref=model_ref, trained=trained,
+                                       threshold=threshold, policy=policy,
+                                       round_index=round_index)
+        )
+        if decision.get("outcome") == "accept":
+            self._sync_current(trained.get("model_ref"))
+            accepted_report = trained.get("dev_report")
+            if accepted_report is not None:
+                if accepted_report.get("model_hash") != trained.get("model_hash"):
+                    raise ValueError("Accepted development report belongs to another model")
+                self.policy.last_report = accepted_report
+        return decision
+
     def _tool_definitions(self):
         return {
             role: [{"name": name, "description": "Deterministic EXP002 evidence query: " + name,
@@ -488,9 +581,29 @@ class V3BundleRuntime:
             self.current_model_ref, (), training_seed=int(self.config.get("seed", 42)), max_nodes=128,
         )
 
+    def _inner_context(self, context, *, round_index, excluded_ids):
+        template = self._context(round_index=round_index, model_ref=self.current_model_ref,
+                                 excluded_ids=excluded_ids, quota=None)
+        if callable(context):
+            # RefreshResult.focused_context(template) is the real contract.
+            ctx = context(template)
+        elif isinstance(context, dict) and context.get("eligible_ids") is not None:
+            allowed = set(context["eligible_ids"])
+            ctx = replace(template, view=MetricView(
+                tuple(r for r in self.records if r.data_id in allowed)))
+        elif isinstance(context, ExecutionContext):
+            ctx = context
+        elif hasattr(context, "view") and hasattr(context, "model_ref"):
+            ctx = context
+        else:
+            ctx = template
+        if ctx.model_ref != self.current_model_ref:
+            raise ValueError("Refresh context model differs from the current model")
+        return ctx
+
     def inner_factory(self, *, program, context, round_index, attempt, excluded_ids, quota):
-        ctx = self._context(round_index=round_index, model_ref=self.current_model_ref,
-                            excluded_ids=excluded_ids, quota=quota)
+        ctx = self._inner_context(context, round_index=round_index,
+                                  excluded_ids=excluded_ids)
         partial_execution = digest({"program": program.recipe_hash, "context": ctx.context_hash,
                                     "round": round_index, "attempt": attempt})
 
@@ -601,40 +714,87 @@ class V3BundleRuntime:
             "investigation": {r: team.runtime.task_state(r) for r in ("leval", "lopt")},
             "prompt_hashes": self.prompt_hashes,
         })
-        sft_analysis = analyze_sft(
-            flow=flow, before_report=self.policy.last_report or validator.last_report,
-            after_report=validator.last_report, training_exposure=validator.last_exposure,
-        )
-        write(flow_root / "sft-analysis.json", sft_analysis)
+        if self.policy.last_report is not None:
+            sft_analysis = analyze_sft(
+                flow=flow, before_report=self.policy.last_report,
+                after_report=validator.last_report, training_exposure=validator.last_exposure,
+            )
+            write(flow_root / "sft-analysis.json", sft_analysis)
         if self.protocol.inner_mode == "nice":
-            write(flow_root / "nice-analysis.json", analyze_nice(
-                flow=flow, influence_scores={}, task_directions=list(self.skills),
-                excluded_ids=list(self.quality.excluded_ids),
-                training_exposure=validator.last_exposure,
-            ))
+            nice_evaluator = _site_value(self.site, "nice_evaluator")
+            if nice_evaluator is None:
+                nice_report = {
+                    "schema": "framework-nice-report-v1", "status": "blocked",
+                    "missing": ["missing_scoring_checkpoint_or_adam"],
+                    "batch_id": prepared.workflow.batch.batch_id,
+                    "training_order": list(prepared.workflow.batch.training_order),
+                    "influence_available": False, "optimizer_step_called": False,
+                    "weights_updated": False,
+                }
+            else:
+                nice_report = nice_evaluator(
+                    request=request, batch=prepared.workflow.batch,
+                    model_ref=self.current_model_ref.to_dict(),
+                )
+                if nice_report.get("batch_id") != prepared.workflow.batch.batch_id or list(
+                        nice_report.get("training_order") or []) != list(
+                        prepared.workflow.batch.training_order):
+                    raise ValueError("Framework NICE report does not bind the exact BatchManifest")
+                if nice_report.get("optimizer_step_called") is not False:
+                    raise ValueError("Framework NICE may not call optimizer.step")
+            write(flow_root / "nice-analysis.json", nice_report)
+            sample_scores = nice_report.get("sample_scores") or {}
+            influence = {sample_id: row.get("max") for sample_id, row in sample_scores.items()
+                         if isinstance(row, dict) and row.get("max") is not None}
+            analysis = analyze_nice(
+                flow=flow, influence_scores=influence,
+                task_directions=nice_report.get("task_ids") or (),
+                excluded_ids=(), training_exposure=validator.last_exposure,
+                batch_surrogate=nice_report.get("batch_surrogate"),
+                influence_available=bool(influence) if nice_report.get("comparable") else False,
+            )
+            write(flow_root / "nice-influence-analysis.json", analysis)
         self.policy.last_request, self.policy.last_result = request, validator.calls[0]
         self.policy.report = leval_report
         self.policy.last_report = validator.last_report
         self.policy.last_flow = flow
+        next_program = prepared.program
+        try:
+            revision = LoptEvidenceRunner(
+                team.runtime, parent_program=prepared.program, report=leval_report,
+                flow=flow, skills=self.skills, edit_policy=self.edit_policy,
+                max_attempts=self.edit_policy.max_model_attempts,
+            ).propose()
+            next_program = revision["program"]
+        except Exception:
+            next_program = prepared.program
         fixed = _FixedResult(result)
         fixed.flow_path = str(flow_root / "flow")
         fixed.flow_id = flow["flow_id"]
         fixed.lexec_path = str(flow_root / "lexec-diagnostic.json")
         fixed.leval_path = str(flow_root / "leval-report.json")
+        fixed.next_program = next_program
         return fixed
 
     def outer_train(self, *, model_ref, batch, round_index, attempt, program, **kwargs):
         trained = self.trainer(
             model_ref=model_ref, ids=tuple(batch.training_order), round_index=round_index,
             output=self.output, training_order=tuple(batch.training_order),
-            batch_manifest=batch.to_dict(), resume=False,
+            batch_manifest=batch.to_dict(), resume=bool(kwargs.get("resume")),
         )
         self.store.register(trained["model_hash"], trained["model_ref"].get("base_path"))
-        return {
+        result = {
             **trained,
             "model_before": model_ref,
+            "training_complete": True,
             "evidence": {"round": round_index, "attempt": attempt, "program_hash": program.recipe_hash},
         }
+        if self.test_profile:
+            report = self.policy.last_report or {}
+            value = (report.get("counts") or {}).get("passed", 0) / max(1, report.get("denominator") or 1)
+            result.setdefault("dev_before", value)
+            result.setdefault("dev_after", value)
+        return result
 
     def _check_run_profile(self):
         path = self.output / "run-profile.json"
@@ -711,6 +871,7 @@ class _FixedResult:
         self.flow_id = None
         self.lexec_path = None
         self.leval_path = None
+        self.next_program = None
 
     def run(self):
         return self
@@ -720,7 +881,7 @@ import importlib.util
 import sys as _sys
 
 from self_curate.agents.ordinary import build_team
-from self_curate.agents.lopt_tasks import validate_round_policy
+from self_curate.agents.lopt_tasks import validate_initial_program, validate_round_policy
 from self_curate.agents.replay import ReplayClient
 from self_curate.contracts import ModelRef
 from self_curate.analysis import LiveToolbox
@@ -814,13 +975,31 @@ class ServerValidator:
         if isinstance(usage, dict):
             usage = ResourceUsage(**usage)
         elif not isinstance(usage, ResourceUsage):
+            if not self.test_profile:
+                raise ValueError("Server development usage is missing; refusing zero cost")
             usage = ResourceUsage(ComputeCost(0.0, 0, 0), scoring_tokens=1)
+        per_skill = value.get("per_skill") or value.get("skill_values") or {}
+        report_counts = report.get("skill_counts") or {}
+        missing = [skill for skill in self.skills
+                   if skill not in per_skill and skill not in report_counts]
+        if missing:
+            raise ValueError("Development report misses per-skill values: " + str(missing))
+        skill_values = {}
+        for skill in self.skills:
+            raw = per_skill.get(skill)
+            if raw is None:
+                raw = report_counts[skill].get("rate")
+            if raw is None:
+                raise ValueError("Development report has no denominator for skill: " + skill)
+            skill_values[skill] = float(raw)
+        weight_map = {w.skill: w.weight for w in self.objective.weights}
+        total = sum(weight_map[skill] * skill_values[skill] for skill in self.skills)
         artifact = value.get("artifact") or {}
         return ValidationResult(
             "server-validation-" + digest(request.to_dict()),
             request.request_hash,
             "valid",
-            tuple(SkillValue(skill, float(total)) for skill in self.skills),
+            tuple(SkillValue(skill, skill_values[skill]) for skill in self.skills),
             float(total),
             tuple(ConstraintResult(c.name, float(total), True) for c in self.objective.constraints),
             None,
@@ -828,6 +1007,126 @@ class ServerValidator:
                        artifact.get("sha256") or digest(value)),
             usage,
             self.backend,
+        )
+
+
+class CachedDevValidator:
+    """Reuse one frozen ability report for all five inner attempts of a round."""
+
+    def __init__(self, validator):
+        self.validator = validator
+        self.result = None
+        self.calls = 0
+
+    def evaluate(self, request):
+        if self.result is None:
+            self.result = self.validator.evaluate(request)
+        self.calls += 1
+        return self.result
+
+    @property
+    def last_report(self):
+        return getattr(self.validator, "last_report", None)
+
+    @property
+    def last_exposure(self):
+        return getattr(self.validator, "last_exposure", None)
+
+    @property
+    def synthetic(self):
+        return bool(getattr(self.validator, "synthetic", False))
+
+    @property
+    def backend(self):
+        return getattr(self.validator, "backend", "real")
+
+
+class NiceValidationProvider:
+    """Expose a framework-NICE batch score as the inner ValidationProvider.
+
+    The dev evaluator is still run for capability/Leval evidence, but its score
+    never replaces the NICE score used for inner best selection.
+    """
+
+    def __init__(self, *, nice_evaluator, dev_validator, skills, objective,
+                 model_ref, batch, round_index, attempt, output, test_profile=False):
+        self.nice_evaluator = nice_evaluator
+        self.dev_validator = dev_validator
+        self.skills = tuple(skills)
+        self.objective = objective
+        self.model_ref = model_ref
+        self.batch = batch
+        self.round_index = round_index
+        self.attempt = attempt
+        self.output = output
+        self.test_profile = test_profile
+        self.calls = []
+        self.last_report = None
+        self.last_exposure = None
+        self.last_nice = None
+
+    def evaluate(self, request):
+        self.calls.append(request)
+        if self.nice_evaluator is None:
+            raise ValueError("NICE inner provider has no scoring service")
+        dev_result = self.dev_validator.evaluate(request)
+        report = self.nice_evaluator(
+            request=request, batch=self.batch, model_ref=self.model_ref.to_dict(),
+        )
+        if report.get("batch_id") != self.batch.batch_id or list(
+                report.get("training_order") or []) != list(self.batch.training_order):
+            raise ValueError("NICE report does not bind the exact BatchManifest")
+        if report.get("comparable") is False or report.get("status") == "blocked":
+            raise ValueError("NICE report is not comparable: " + str(report.get("reason")))
+        if report.get("optimizer_step_called") is not False:
+            raise ValueError("NICE provider called optimizer.step")
+        skill_scores = report.get("skill_scores") or {}
+        missing = [s for s in self.skills if s not in skill_scores]
+        if missing:
+            raise ValueError("NICE report misses per-skill values: " + str(missing))
+        import math
+        values = {s: float(skill_scores[s]) for s in self.skills}
+        if not all(math.isfinite(v) for v in values.values()):
+            raise ValueError("NICE skill value is non-finite")
+        weights = {w.skill: w.weight for w in self.objective.weights}
+        reported_values = [SkillValue(s, values[s]) for s in self.skills]
+        if "nice_batch" in weights:
+            batch = report.get("batch_surrogate")
+            if batch is None:
+                raise ValueError("NICE report misses the batch surrogate")
+            batch = float(batch)
+            if not math.isfinite(batch):
+                raise ValueError("NICE batch surrogate is non-finite")
+            reported_values.insert(0, SkillValue("nice_batch", batch))
+            total = weights["nice_batch"] * batch
+        else:
+            total = 0.0
+        total += sum(weights[s] * values[s] for s in self.skills)
+        constraints = tuple(ConstraintResult(c.name, values.get(c.skill, total), True)
+                            for c in self.objective.constraints)
+        self.last_report = self.dev_validator.last_report
+        self.last_exposure = self.dev_validator.last_exposure
+        self.last_nice = report
+        evidence = ArtifactRef("framework://nice/" + digest(report), digest(report))
+        usage = dev_result.usage
+        nice_usage = report.get("usage")
+        if nice_usage is not None:
+            if isinstance(nice_usage, dict):
+                row = dict(nice_usage)
+                if isinstance(row.get("compute"), dict):
+                    row["compute"] = ComputeCost(**row["compute"])
+                usage = ResourceUsage(**row)
+            elif isinstance(nice_usage, ResourceUsage):
+                usage = nice_usage
+            else:
+                raise ValueError("NICE usage is not a ResourceUsage")
+        return ValidationResult(
+            "framework-nice-" + digest({"request": request.request_hash,
+                                         "report": digest(report)}),
+            request.request_hash, "valid",
+            tuple(reported_values),
+            float(total), constraints, None, evidence,
+            usage, dev_result.backend,
         )
 
 
@@ -852,18 +1151,48 @@ class ServerPolicy:
     def __call__(self, *, model_ref, round_index, history, skills):
         model_ref = self.model_ref_parser(model_ref)
         runtime = self.runtime_factory(model_ref, round_index, "policy")
-        if self.report is not None and self.last_flow is not None:
-            evidence = LoptEvidenceRunner(
-                runtime, parent_program=self.program, report=self.report,
-                flow=self.last_flow, skills=self.skills, edit_policy=self.edit_policy,
-                max_attempts=self.edit_policy.max_model_attempts,
-                validation_metric=self.validation_metric,
-            ).propose()
-            self.evidence_result = evidence
-            self.program = evidence["program"]
-            return {"program": evidence["program"], "focus": None,
-                    "evidence_program": evidence, "final_benchmark_visible": False}
         feedback_id = "round-policy-" + digest({"model": model_ref.model_hash, "round": round_index})
+        if self.last_report is None and self.last_policy is None:
+            # The frozen initial program is a Lopt product, not an executor-written
+            # replacement.  Later rounds consume the actual development report.
+            initial_work = {
+                "kind": "lopt_initial_program",
+                "task": "initial_program",
+                "mode": "V3",
+                "accepted_model_ref": {"model_hash": model_ref.model_hash},
+                "base_program": self.program.to_dict(),
+                "history": list(history),
+                "skill_catalog": list(self.skills),
+                "operator_catalog": sorted(__import__(
+                    "self_curate.operators.handlers", fromlist=["HANDLERS"]).HANDLERS),
+                "metric_catalog": [self.validation_metric],
+                "budget": {"per_round_selected_records": None, "epochs": None},
+                "prompt_version": "exp002-role-manual-v1",
+                "feedback_id": feedback_id,
+                "constraints": {"final_benchmark": "unavailable"},
+            }
+
+            def validate_initial(content):
+                validate_initial_program(content)
+                if content.get("cited_feedback_id") != feedback_id:
+                    raise ContractError(ErrorCode.ARTIFACT_MISMATCH,
+                                        "Initial program cites another feedback record")
+                parse_program(content["program"])
+
+            try:
+                reply = runtime.generate(
+                    "lopt", initial_work,
+                    timeout_seconds=self.edit_policy.model_timeout_seconds,
+                    validator=validate_initial)
+            except Exception:
+                if self.strict:
+                    raise
+            else:
+                self.program = parse_program(reply.content["program"])
+                self.last_policy = reply.content
+                return {"program": self.program, "focus": None,
+                        "evidence_program": reply.content, "final_benchmark_visible": False}
+            return {"program": self.program, "focus": None, "final_benchmark_visible": False}
         work = {
             "kind": "lopt_round_policy",
             "task": "round_policy",
@@ -872,6 +1201,10 @@ class ServerPolicy:
             "accepted_model_ref": {"model_hash": model_ref.model_hash},
             "development_result": {
                 "result_id": (self.last_report or {}).get("report_hash", feedback_id),
+                "model_hash": (self.last_report or {}).get("model_hash"),
+                "source": ("accepted_model_report" if self.last_report
+                           and self.last_report.get("model_hash") == model_ref.model_hash
+                           else "inner_proxy_or_missing"),
                 "overall": (self.last_report or {}).get("counts"),
                 "per_skill": (self.last_report or {}).get("skill_counts"),
             },
@@ -890,17 +1223,28 @@ class ServerPolicy:
                 raise ContractError(ErrorCode.ARTIFACT_MISMATCH,
                                     "Round policy cites another feedback record")
 
+        focus = None
         try:
             reply = runtime.generate("lopt", work, timeout_seconds=self.edit_policy.model_timeout_seconds,
                                      validator=validate)
             content = reply.content
             self.last_policy = content
-            return {"program": self.program, "focus": tuple(content["main_skills"]),
-                    "final_benchmark_visible": False}
+            focus = tuple(content["main_skills"])
         except Exception:
             if self.strict:
                 raise
-            return {"program": self.program, "focus": None, "final_benchmark_visible": False}
+        if self.report is not None and self.last_flow is not None:
+            evidence = LoptEvidenceRunner(
+                runtime, parent_program=self.program, report=self.report,
+                flow=self.last_flow, skills=self.skills, edit_policy=self.edit_policy,
+                max_attempts=self.edit_policy.max_model_attempts,
+                validation_metric=self.validation_metric,
+            ).propose()
+            self.evidence_result = evidence
+            self.program = evidence["program"]
+            return {"program": evidence["program"], "focus": focus,
+                    "evidence_program": evidence, "final_benchmark_visible": False}
+        return {"program": self.program, "focus": focus, "final_benchmark_visible": False}
 
 
 class ServerV3BundleRuntime:
@@ -927,6 +1271,7 @@ class ServerV3BundleRuntime:
         self.resume = bool(resume)
         self.test_profile = bundle.get("test_profile") is True
         self.synthetic = self.test_profile
+        self._dev_cache = {}
         self.records = list(_site_value(site, "records"))
         self.rows = list(_site_value(site, "rows") or ())
         self.program = parse_program(read(bundle["program"]) if isinstance(bundle["program"], str) else bundle["program"])
@@ -999,19 +1344,28 @@ class ServerV3BundleRuntime:
         self.trainer = _site_value(site, "trainer")
         self.dev_evaluator = _site_value(site, "dev_evaluator")
         self.refresh = _site_value(site, "refresh")
-        self.acceptance = _site_value(site, "acceptance")
+        self._site_acceptance = _site_value(site, "acceptance")
+        self.acceptance = self._accept
         self.role_client_factory = _site_value(site, "role_client_factory")
-        if hasattr(self.acceptance, "runtime"):
-            self.acceptance.runtime = self
+        if hasattr(self._site_acceptance, "runtime"):
+            self._site_acceptance.runtime = self
         self.prompts_dir = _site_value(site, "prompts") or Path(__file__).resolve().parents[4] / "configs" / "ordinary" / "prompts"
         self.prompts = load_prompts(self.prompts_dir)
         self.prompt_hashes = {role: prompt.prompt_hash for role, prompt in self.prompts.items()}
         self.run_profile["prompt_hashes"] = self.prompt_hashes
         self.budget = BudgetPolicy(**bundle["budget"])
         self.quality = QualityPolicy()
+        if bundle["inner_mode"] == "nice":
+            # Main rank is the NICE batch mean.  Domain skills are explanatory
+            # zero-weight values, never a replacement weighted average.
+            weights = (SkillWeight("nice_batch", 1.0),) + tuple(
+                SkillWeight(s, 0.0) for s in self.skills)
+        else:
+            weights = tuple(SkillWeight(s, 1.0 / len(self.skills)) for s in self.skills)
         self.objective = ObjectiveSpec(
-            bundle.get("objective_id", "exp002-v3-server"),
-            tuple(SkillWeight(s, 1.0 / len(self.skills)) for s in self.skills),
+            bundle.get("objective_id", "exp002-v3-server") + (
+                "-nice" if bundle["inner_mode"] == "nice" else ""),
+            weights,
             (), ArtifactRef("site://exp002-v3/estimator", digest({"estimator": "site"})),
             ArtifactRef("site://exp002-v3/acceptance", digest({"acceptance": "site"})),
         )
@@ -1043,6 +1397,25 @@ class ServerV3BundleRuntime:
             strict=not bool(bundle.get("test_profile")),
             model_ref_parser=self._as_model_ref,
         )
+
+    def _accept(self, *, model_ref, trained, threshold, policy, round_index):
+        decision = (
+            self._site_acceptance(model_ref=model_ref, trained=trained,
+                                  threshold=threshold, policy=policy,
+                                  round_index=round_index)
+            if callable(self._site_acceptance)
+            else self._site_acceptance(model_ref=model_ref, trained=trained,
+                                       threshold=threshold, policy=policy,
+                                       round_index=round_index)
+        )
+        if decision.get("outcome") == "accept":
+            self._sync_current(trained.get("model_ref"))
+            accepted_report = trained.get("dev_report")
+            if accepted_report is not None:
+                if accepted_report.get("model_hash") != trained.get("model_hash"):
+                    raise ValueError("Accepted development report belongs to another model")
+                self.policy.last_report = accepted_report
+        return decision
 
     def _tool_definitions(self):
         return {
@@ -1102,9 +1475,28 @@ class ServerV3BundleRuntime:
             self.current_model_ref, (), training_seed=int(self.config.get("seed", 42)), max_nodes=128,
         )
 
+    def _inner_context(self, context, *, round_index, excluded_ids):
+        template = self._context(round_index=round_index, model_ref=self.current_model_ref,
+                                 excluded_ids=excluded_ids, quota=None)
+        if callable(context):
+            ctx = context(template)
+        elif isinstance(context, dict) and context.get("eligible_ids") is not None:
+            allowed = set(context["eligible_ids"])
+            ctx = replace(template, view=MetricView(
+                tuple(r for r in self.records if r.data_id in allowed)))
+        elif isinstance(context, ExecutionContext):
+            ctx = context
+        elif hasattr(context, "view") and hasattr(context, "model_ref"):
+            ctx = context
+        else:
+            ctx = template
+        if ctx.model_ref != self.current_model_ref:
+            raise ValueError("Refresh context model differs from the current model")
+        return ctx
+
     def inner_factory(self, *, program, context, round_index, attempt, excluded_ids, quota):
-        ctx = self._context(round_index=round_index, model_ref=self.current_model_ref,
-                            excluded_ids=excluded_ids, quota=quota)
+        ctx = self._inner_context(context, round_index=round_index,
+                                  excluded_ids=excluded_ids)
         flow_root = self.output / "evidence" / f"round-{round_index:02d}" / f"attempt-{attempt:02d}"
         budget_path = flow_root / "tool-budget.json"
         if self.resume and budget_path.is_file():
@@ -1227,12 +1619,25 @@ class ServerV3BundleRuntime:
             supplemental_service=_site_value(self.site, "recompute_service"),
         )
         live.bind(toolbox)
-        validator = ServerValidator(
+        dev_validator = ServerValidator(
             self.dev_evaluator, skills=self.skills, objective=self.objective,
             round_index=round_index, attempt=attempt, output=flow_root,
             inner_mode=self.protocol.inner_mode, resume=self.resume,
             backend=self.execution_backend, test_profile=self.test_profile,
         )
+        if self.protocol.inner_mode == "nice":
+            cache_key = (self.current_model_ref.model_hash, round_index)
+            if cache_key not in self._dev_cache:
+                self._dev_cache[cache_key] = CachedDevValidator(dev_validator)
+            validator = NiceValidationProvider(
+                nice_evaluator=_site_value(self.site, "nice_evaluator"),
+                dev_validator=self._dev_cache[cache_key], skills=self.skills,
+                objective=self.objective, model_ref=self.current_model_ref,
+                batch=prepared.workflow.batch, round_index=round_index,
+                attempt=attempt, output=flow_root, test_profile=self.test_profile,
+            )
+        else:
+            validator = dev_validator
         search_inner = self.role_client_factory(self.current_model_ref, live.tools_by_role())
         if not self.test_profile and getattr(search_inner, "synthetic", False):
             raise BaselineError(Codes.INVALID_CONFIG,
@@ -1292,33 +1697,56 @@ class ServerV3BundleRuntime:
             "investigation": {r: search_team.runtime.task_state(r) for r in ("leval", "lopt")},
             "prompt_hashes": self.prompt_hashes,
         })
-        sft_analysis = analyze_sft(
-            flow=flow, before_report=self.policy.last_report or validator.last_report,
-            after_report=validator.last_report, training_exposure=validator.last_exposure,
-        )
-        write(flow_root / "sft-analysis.json", sft_analysis)
+        if self.policy.last_report is not None:
+            sft_analysis = analyze_sft(
+                flow=flow, before_report=self.policy.last_report,
+                after_report=validator.last_report, training_exposure=validator.last_exposure,
+            )
+            write(flow_root / "sft-analysis.json", sft_analysis)
         if self.protocol.inner_mode == "nice":
-            write(flow_root / "nice-analysis.json", analyze_nice(
-                flow=flow, influence_scores={}, task_directions=list(self.skills),
-                excluded_ids=list(self.quality.excluded_ids),
-                training_exposure=validator.last_exposure,
-            ))
+            nice_report = getattr(validator, "last_nice", None)
+            if nice_report is None:
+                raise ValueError("NICE inner provider produced no batch receipt")
+            write(flow_root / "nice-analysis.json", nice_report)
+            sample_scores = nice_report.get("sample_scores") or {}
+            influence = {sample_id: row.get("max") for sample_id, row in sample_scores.items()
+                         if isinstance(row, dict) and row.get("max") is not None}
+            analysis = analyze_nice(
+                flow=flow, influence_scores=influence,
+                task_directions=nice_report.get("task_ids") or (),
+                excluded_ids=(), training_exposure=validator.last_exposure,
+                batch_surrogate=nice_report.get("batch_surrogate"),
+                influence_available=bool(influence) if nice_report.get("comparable") else False,
+            )
+            write(flow_root / "nice-influence-analysis.json", analysis)
         self.policy.report = leval_report
         self.policy.last_report = validator.last_report
         self.policy.last_flow = flow
+        next_program = prepared.program
+        try:
+            revision = LoptEvidenceRunner(
+                search_team.runtime, parent_program=prepared.program, report=leval_report,
+                flow=flow, skills=self.skills, edit_policy=self.edit_policy,
+                max_attempts=self.edit_policy.max_model_attempts,
+            ).propose()
+            next_program = revision["program"]
+        except Exception:
+            if not self.test_profile:
+                raise
+            next_program = prepared.program
         fixed = _FixedResult(result)
         fixed.flow_path = str(flow_root / "flow")
         fixed.flow_id = flow["flow_id"]
         fixed.lexec_path = str(flow_root / "lexec-diagnostic.json")
         fixed.leval_path = str(flow_root / "leval-report.json")
+        fixed.next_program = next_program
         return fixed
 
     def outer_train(self, *, model_ref, batch, round_index, attempt, program, **kwargs):
-        round_dir = self.output / f"round-{round_index}"
         trained = self.trainer(
             model_ref=model_ref, ids=tuple(batch.training_order), round_index=round_index,
             output=self.output, training_order=tuple(batch.training_order),
-            batch_manifest=batch.to_dict(), resume=bool(self.resume and round_dir.exists()),
+            batch_manifest=batch.to_dict(), resume=bool(kwargs.get("resume")),
         )
         if not self.test_profile and (trained.get("synthetic")
                                       or trained.get("model_ref", {}).get("synthetic")):
@@ -1326,11 +1754,18 @@ class ServerV3BundleRuntime:
                                 "Formal server training returned a synthetic checkpoint")
         if hasattr(self.store, "register") and trained["model_ref"].get("base_path"):
             self.store.register(trained["model_hash"], trained["model_ref"]["base_path"])
-        return {
+        result = {
             **trained,
             "model_before": model_ref,
+            "training_complete": True,
             "evidence": {"round": round_index, "attempt": attempt, "program_hash": program.recipe_hash},
         }
+        if self.test_profile:
+            report = self.policy.last_report or {}
+            value = (report.get("counts") or {}).get("passed", 0) / max(1, report.get("denominator") or 1)
+            result.setdefault("dev_before", value)
+            result.setdefault("dev_after", value)
+        return result
 
     def _check_run_profile(self):
         path = self.output / "run-profile.json"
@@ -1422,6 +1857,11 @@ def preflight_server_v3_bundle(bundle_path, *, output):
         pool = Path(bundle["pool"])
         if not (pool / "pool.jsonl").is_file():
             missing.append("pool:missing_pool.jsonl")
+    if bundle.get("inner_mode") == "nice":
+        assets = bundle.get("scoring_assets") or bundle.get("framework_nice") or {}
+        if not (assets.get("scoring_model_ref") and assets.get("adam_state")
+                and assets.get("adam_identity") and assets.get("coordinates")):
+            missing.append("missing_scoring_checkpoint_or_adam")
     bindings = None
     if bundle.get("bindings") and Path(bundle["bindings"]).is_file():
         bindings = read(bundle["bindings"])

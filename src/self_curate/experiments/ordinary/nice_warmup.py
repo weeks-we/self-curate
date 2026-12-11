@@ -29,7 +29,12 @@ def prepare_reference(plan,backend,output,*,resume):
             from .nice_optimizer import verify
             verify(saved['scoring_optimizer'],saved['scoring_reference']['identity'],data_sha256=sha(data),config_hash=config_hash)
         return {**{k:saved[k] for k in ('scoring_reference','scoring_optimizer')},'warmup_data_sha256':sha(data),'warmup_config_hash':config_hash}
-    model=backend.train(job,cfg,root,resume=resume)
+    warmup_resume=resume
+    if plan['main'].get('experiment')=='exp003_llama_old_coding_nice_control':
+        warmup_resume=resume and (root/'training/job.json').is_file()
+        if resume and not warmup_resume and any((root/'training').glob('checkpoint-*')):
+            raise ValueError('Warmup checkpoints without matching native job identity')
+    model=backend.train(job,cfg,root,resume=warmup_resume)
     if backend.kind=='mock':optimizer={'synthetic':True}
     else:
         checkpoint=Path(model['base_path'])

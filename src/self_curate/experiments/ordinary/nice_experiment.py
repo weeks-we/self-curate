@@ -33,7 +33,8 @@ def as_task(record):
 
 def prepare(main,pool,output,*,synthetic=False):
     from .workflow import code_hash
-    if main.get('model') not in ('qwen9b','qwen3_4b'):raise ValueError('NICE requires a supported main experiment model')
+    if main.get('model') not in ('qwen9b','qwen3_4b') and not (main.get('model')=='llama8b' and main.get('experiment')=='exp003_llama_old_coding_nice_control'):
+        raise ValueError('NICE requires a supported explicit experiment profile')
     cfg=config_for(main);rates=learning_rates(main)
     from .configuration import nice as validate_nice_config
     validate_nice_config(main,cfg)
@@ -335,8 +336,8 @@ def execute(plan_file,backend,output,*,resume=False,gradient_smoke=False):
                     if 'model' not in saved:
                         saved['model']=backend.train(job,cfg,branch,resume=resume);write(root/'state.json',state)
                     stages=saved['model']['epoch_checkpoints']
-                    if len(stages)!=3 or [v['global_step'] for v in stages]!=checkpoint_steps:
-                        raise ValueError('Expected exact native checkpoint steps 42/84/125')
+                    if len(stages)!=len(checkpoint_steps) or [v['global_step'] for v in stages]!=checkpoint_steps:
+                        raise ValueError('NICE checkpoint steps differ from the frozen schedule')
                     for index,stage in enumerate(stages,1):
                         name='progress-'+str(index);model=stage['model']
                         if hasattr(backend,'verify_model'):backend.verify_model(model)
@@ -355,8 +356,9 @@ def execute(plan_file,backend,output,*,resume=False,gradient_smoke=False):
         from .checkpoint_selection import nice as select_final_checkpoints
         select_final_checkpoints(plan,backend,root,state,root/'state.json')
         costs=report(plan,state,root)
-        completion={'plan_hash':plan['plan_hash'],'branches':4,'training_checkpoints':12,
-              'evaluation_results':12*(1+len(plan['nice']['evaluation']['benchmarks'])),'optimizer_steps_per_branch':checkpoint_steps[-1],
+        node_count=4*len(checkpoint_steps)
+        completion={'plan_hash':plan['plan_hash'],'branches':4,'training_checkpoints':node_count,
+              'evaluation_results':node_count*(1+len(plan['nice']['evaluation']['benchmarks'])),'optimizer_steps_per_branch':checkpoint_steps[-1],
               'checkpoint_steps':checkpoint_steps,'cost_summary_sha256':sha(root/'cost-summary.json'),'checkpoint_selection':state.get('checkpoint_selection'),
               'training_and_scoring_gpu_hours':costs['training_and_scoring_gpu_hours'],'same_task_validation_is_diagnostic':True,'synthetic':plan['synthetic']}
         validate_completion(plan,state,completion)

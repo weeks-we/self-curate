@@ -3,11 +3,35 @@ from self_curate.contracts import TokenizerRef,digest
 from .rendering import ChatTemplateTokenizer
 
 
+class NativeAssistantTrimTokenizer(ChatTemplateTokenizer):
+    """Align native Mistral assistant trim without changing source conversations."""
+    def align(self,messages):
+        from dataclasses import replace
+        from .rendering import hf_messages
+        normalized=tuple(replace(m,content=m.content.strip()) if m.role=='assistant' and not m.tool_calls else m for m in messages)
+        result=super().align(normalized)
+        native=self.tokenizer.apply_chat_template(hf_messages(messages),tokenize=False,add_generation_prompt=False)
+        if result[1]!=native:
+            raise ValueError('Assistant trim adapter differs from native chat template')
+        return result
+
+
 class NonThinkingTokenizer:
     def __init__(self,tokenizer):
         self.tokenizer=tokenizer
     def __getattr__(self,name):
-        return getattr(self.tokenizer,name)
+        # Avoid recursive lookup while an instance is being unpickled or before
+        # ``tokenizer`` has been restored.
+        if name == "tokenizer":
+            raise AttributeError("NonThinkingTokenizer.tokenizer is not initialized")
+        tokenizer = object.__getattribute__(self, "tokenizer")
+        return getattr(tokenizer, name)
+
+    def __getstate__(self):
+        return {"tokenizer": object.__getattribute__(self, "tokenizer")}
+
+    def __setstate__(self, state):
+        object.__setattr__(self, "tokenizer", state["tokenizer"])
     def __call__(self,*args,**kwargs):
         return self.tokenizer(*args,**kwargs)
     def apply_chat_template(self,*args,**kwargs):
@@ -25,10 +49,19 @@ class NonThinkingTokenizer:
 def renderer(tokenizer):
     cached=getattr(tokenizer,'_ordinary_renderer',None)
     if cached is not None:return cached
+    template=tokenizer.chat_template
+    # The pinned Mistral v0.3 template strips assistant whitespace. Marker-based
+    # alignment otherwise suppresses that strip and rejects valid native rows.
+    import re
+    trim=bool(isinstance(template,str) and '[INST]' in template and tokenizer.eos_token=='</s>'
+              and re.search(r"message\[['\"]content['\"]\]\s*\|\s*trim",template))
+    template_identity={'template':template,'enable_thinking':False}
+    if trim:template_identity['payload_alignment']='native-assistant-trim-v1'
     identity=TokenizerRef(tokenizer_id=str(tokenizer.name_or_path),revision='local-content-addressed',
           tokenizer_hash=digest(tokenizer.backend_tokenizer.to_str()),
           template_id='ordinary-nonthinking-payload-v1',
-          template_hash=digest({'template':tokenizer.chat_template,'enable_thinking':False}),backend='huggingface')
-    cached=ChatTemplateTokenizer(NonThinkingTokenizer(tokenizer),identity)
+          template_hash=digest(template_identity),backend='huggingface')
+    cls=NativeAssistantTrimTokenizer if trim else ChatTemplateTokenizer
+    cached=cls(NonThinkingTokenizer(tokenizer),identity)
     tokenizer._ordinary_renderer=cached
     return cached

@@ -1,0 +1,69 @@
+{
+  "schema": "ordinary-framework-lora-smoke-v1",
+  "profile": "framework_lora_smoke",
+  "approved": false,
+  "synthetic": false,
+  "engineering_only": true,
+  "model": {
+    "hf": "Qwen/Qwen3-4B",
+    "revision": null,
+    "family": "qwen3",
+    "thinking": false
+  },
+  "lora": {
+    "rank": 8,
+    "alpha": 16,
+    "dropout": 0.0,
+    "target_modules": [
+      "q_proj",
+      "k_proj",
+      "v_proj",
+      "o_proj",
+      "gate_proj",
+      "up_proj",
+      "down_proj"
+    ],
+    "parameterization": "lora",
+    "base_frozen": true,
+    "micro_batch_size": 1,
+    "max_length": 2048,
+    "agent_context_tokens": 8192,
+    "agent_context_tokens_max": 16384,
+    "rounds": 3,
+    "inner_attempts_per_round": 5,
+    "round_budgets": [2, 2, 2]
+  },
+  "training": {
+    "optimizer": "adamw",
+    "master_parameter_dtype": "float32",
+    "forward_dtype": "bfloat16",
+    "bf16": true,
+    "weight_decay": 0.01,
+    "warmup_ratio": 0.03,
+    "lr_scheduler_type": "cosine",
+    "adam_beta1": 0.9,
+    "adam_beta2": 0.999,
+    "adam_epsilon": 1e-08,
+    "max_grad_norm": 1.0,
+    "save_strategy": "epoch",
+    "supervision_policy": "last_assistant_only_v1"
+  },
+  "skill_catalog": [],
+  "inner_mode": "nice",
+  "acceptance": "accept_completed",
+  "acceptance_reason": "engineering_smoke_accept_completed",
+  "assets": {
+    "pool": null,
+    "dev": null,
+    "program": null,
+    "bindings": null,
+    "site_module": null,
+    "model_path": null,
+    "tokenizer": null,
+    "endpoint": null,
+    "model_id": null,
+    "scoring_scoring_model_ref": null,
+    "scoring_adam_receipt": null
+  },
+  "note": "First-run matching LoRA scoring Adam is an explicit startup dependency; no fresh-Adam/warmup fallback."
+}

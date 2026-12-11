@@ -86,6 +86,18 @@ def ordinary(plan,backend,root,state,state_file):
 
 
 def nice(plan,backend,root,state,state_file):
+    cleanup=plan['main']['runtime'].get('checkpoint_cleanup',{})
+    if plan['main'].get('experiment')=='exp003_llama_old_coding_nice_control' and cleanup.get('nice_final_lr_retention')=='retire_all_after_verified_evaluation':
+        records=state['branches'];count=len(plan['nice']['checkpoint_fractions'])
+        expected={f'progress-{i}/{b}' for i in range(1,count+1) for b in ['taco_dev']+plan['nice']['evaluation']['benchmarks']}
+        branches={g+'-lr'+format(lr,'.8g') for g in ('low','high') for lr in plan['learning_rates']}
+        if set(records)!=branches or any(set(r.get('evaluations',{}))!=expected or len(r['model']['epoch_checkpoints'])!=count for r in records.values()):
+            raise ValueError('Incomplete NICE control; retain checkpoints')
+        # Validate all phase and training costs before authorizing any weight deletion.
+        from .nice_cost import summarize
+        summarize(plan,state,root,persist=False)
+        scores={key:final_score(r,plan['nice']['evaluation']['benchmarks'],backend,plan['synthetic']) for key,r in records.items()}
+        return apply(root,state,state_file,records,{'schema':'checkpoint-selection-v1','scope':'nice','policy':'retire_all_after_verified_evaluation','synthetic':plan['synthetic'],'scores':scores,'kept_branches':[],'all_results_retained':True},backend,nice=True)
     if plan['main']['runtime'].get('checkpoint_cleanup',{}).get('nice_final_lr_retention')!='largest_high_minus_low_macro_mean':return
     scores={};gaps=[];records=state['branches']
     expected={f'progress-{i}/{b}' for i in range(1,4) for b in ['taco_dev']+plan['nice']['evaluation']['benchmarks']}

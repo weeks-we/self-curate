@@ -5,10 +5,45 @@ import time
 from self_curate.experiments.ordinary.common import digest, read, rows, write, sha, event, run_id
 
 
-def encode_example(record, tokenizer, max_length):
+def project_training_rows(source, destination, columns=("id", "messages")):
+    """Project only training columns before a Dataset/Arrow build.
+
+    Raw rows stay at the source path; large integers/nonfinite metadata never
+    enter Arrow.  This is intentionally explicit and versioned by the caller.
+    """
+    import json
+    from self_curate.experiments.ordinary.common import rows
+    destination = Path(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary=destination.with_name(destination.name+'.'+run_id()+'.tmp')
+    try:
+        with temporary.open("x", encoding="utf-8") as stream:
+            for row in rows(source):
+                stream.write(json.dumps({k: row[k] for k in columns if k in row},
+                                        ensure_ascii=False) + "\n")
+        os.replace(temporary,destination)
+    finally:
+        if temporary.exists():temporary.unlink()
+    return destination
+
+
+def last_assistant_mask(messages, spans, length):
+    """Keep only the final assistant payload tokens; history/user/pad stay unsupervised."""
+    indices = [i for i, m in enumerate(messages) if m.get("role") == "assistant"]
+    if not indices:
+        raise ValueError("empty_supervision")
+    span = spans[indices[-1]]
+    mask = [False] * length
+    start = span.start if hasattr(span, "start") else span[0]
+    end = span.end if hasattr(span, "end") else span[1]
+    mask[start:end] = [True] * (end - start)
+    return mask
+
+
+def encode_example(record, tokenizer, max_length, *, last_assistant_only=False):
     messages = record['messages']
-    if len(messages) != 2 or [m['role'] for m in messages] != ['user', 'assistant']:
-        raise ValueError('Expected a single user/assistant pair')
+    if len(messages) < 2 or messages[-1].get('role') != 'assistant':
+        raise ValueError('Expected a trailing assistant answer')
     from self_curate.preparation.ordinary_tokenization import renderer
     from self_curate.contracts.parsing import message
     encoded, rendered, offsets, payloads = renderer(tokenizer).align(
@@ -17,6 +52,8 @@ def encode_example(record, tokenizer, max_length):
     if max_length is None or len(full) > max_length:
         raise ValueError('over_length')
     labels=[token if mask else -100 for token,mask in zip(full,encoded.assistant_mask)]
+    if last_assistant_only:
+        labels=[token if keep else -100 for token,keep in zip(full,last_assistant_mask(messages, encoded.message_spans, len(full)))]
     if not any(x!=-100 for x in labels):
         raise ValueError('empty_supervision')
     from self_curate.training.supervision import assistant_eos_index
@@ -40,6 +77,11 @@ def validate_batch_geometry(cfg, world):
     return effective
 
 
+def checkpoint_save_due(step, planned_steps, recovery_interval=None):
+    """Combine progress and periodic recovery saves in ONE Trainer callback."""
+    return step in planned_steps or bool(recovery_interval and step > 0 and step % int(recovery_interval) == 0)
+
+
 def train(job, *, resume=False):
     import torch
     from datasets import load_dataset
@@ -54,6 +96,8 @@ def train(job, *, resume=False):
     from self_curate.training.supervision import training_config
     job = {**job, 'training': training_config(job['training'])}
     world=job['training'].get('world_size',8)
+    if job['training'].get('parameterization')=='lora' and world!=1:
+        raise ValueError('The engineering LoRA profile is serial micro1/world1; do not claim FSDP LoRA support')
     if world not in (1,2,4,8) or not torch.cuda.is_available() or int(os.environ.get('WORLD_SIZE','1')) != world:
         raise ValueError('Use torchrun with the explicitly authorized one/two/four/eight-GPU group; no CPU fallback')
     visible = os.environ.get('CUDA_VISIBLE_DEVICES','').split(',')
@@ -67,6 +111,7 @@ def train(job, *, resume=False):
             raise ValueError('Optimized Qwen3.5 linear-attention kernels are unavailable')
     if sha(job['data']) != job['data_sha256']:
         raise ValueError('Selected training data changed')
+    data_path = job['data']
     validate_batch_geometry(cfg, world)
     output.mkdir(parents=True, exist_ok=True)
     rank = int(os.environ.get('RANK','0'))
@@ -77,6 +122,10 @@ def train(job, *, resume=False):
             raise ValueError('Resume model/data/config identity mismatch')
         write(output/'job.json',identity)
     state=PartialState()
+    if cfg.get('project_training_columns'):
+        # One writer; all ranks wait before Dataset/Arrow reads the publication.
+        data_path=str(output/'projected-training-input.jsonl')
+        if state.is_main_process:project_training_rows(job['data'],data_path)
     if resume and rank==0:
         from self_curate.experiments.ordinary.epoch_checkpoints import resumable_checkpoint
         resumable_checkpoint(output,world_size=world)
@@ -104,7 +153,8 @@ def train(job, *, resume=False):
             raise ValueError('Tokenization cache identity changed')
         write(receipt,cache_identity)
     def encode(record):
-        value=encode_example(record,tokenizer,cfg['max_length'])
+        value=encode_example(record,tokenizer,cfg['max_length'],
+            last_assistant_only=cfg.get('supervision_policy')=='last_assistant_only_v1')
         item={**value,'length':len(value['input_ids']),
                 'supervised_tokens':sum(x!=-100 for x in value['labels'])}
         if cfg.get('uds'):
@@ -113,7 +163,7 @@ def train(job, *, resume=False):
             item['sample_id']=record['id']
         return item
     with state.main_process_first():
-        raw=load_dataset('json',data_files=job['data'],split='train',cache_dir=str(cache/'raw'))
+        raw=load_dataset('json',data_files=data_path,split='train',cache_dir=str(cache/'raw'))
         encoded=raw.map(encode,remove_columns=raw.column_names,
              cache_file_name=str((cache/'encoded.arrow').resolve()),
              num_proc=cfg['dataloader_num_workers'],load_from_cache_file=True,
@@ -170,6 +220,10 @@ def train(job, *, resume=False):
             counts[3]+=1
             return loss
     class Logging(TrainerCallback):
+        def on_epoch_end(self,args,state,control,**kwargs):
+            if cfg.get('recovery_save_steps'):
+                control.should_save=True
+            return control
         def on_train_begin(self,args,state,control,**kwargs):
             if state.is_world_process_zero:
                 optimizer=kwargs.get('optimizer')
@@ -190,7 +244,8 @@ def train(job, *, resume=False):
             return control
 
         def on_step_end(self,args,state,control,**kwargs):
-            if state.global_step in planned_steps:control.should_save=True
+            if checkpoint_save_due(state.global_step,planned_steps,cfg.get('recovery_save_steps')):
+                control.should_save=True
             return control
 
         def on_save(self,args,state,control,**kwargs):
@@ -296,6 +351,9 @@ def train(job, *, resume=False):
             # Token-budgeted runs stop off-epoch; evaluate progress nodes.
             from self_curate.baselines.uds.checkpoints import collect_dynamic
             checkpoints=collect_dynamic(output, world_size=int(cfg.get('world_size',1)))
+        elif cfg.get('recovery_save_steps'):
+            from self_curate.experiments.ordinary.epoch_checkpoints import collect_with_recovery
+            checkpoints=collect_with_recovery(output,int(cfg['epochs']))
         elif cfg.get('retain_last_epoch_only'):
             from self_curate.experiments.ordinary.epoch_checkpoints import collect_last
             checkpoints=collect_last(output,int(cfg['epochs']))
@@ -305,6 +363,8 @@ def train(job, *, resume=False):
               'supervision_policy':cfg['supervision_policy'],'tokenization_cache_identity':cache_identity,
               'supervised_tokens_per_epoch':supervised,'input_tokens_per_epoch':sum(encoded['length']),
               'elapsed_seconds':time.monotonic()-started,'metrics':result.metrics,'adapter':checkpoints[-1]['path'],
+              'parameterization':cfg.get('parameterization','full'),
+              'lora':dict(cfg.get('lora') or {}) if cfg.get('parameterization')=='lora' else None,
               'resume_checkpoint':checkpoint,'global_batch_size':effective}
         if cfg.get('uds') and (output/'uds-summary.json').exists():
             summary=read(output/'uds-summary.json')

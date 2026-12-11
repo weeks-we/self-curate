@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from self_curate.contracts import ArtifactRef, digest
-from self_curate.contracts.program import ProgramSpec
+from self_curate.contracts.program import ProgramSpec, parse_program
 from self_curate.search.skill_direction import SkillDirection, freeze_skill_direction
 from types import SimpleNamespace
 
@@ -166,16 +166,26 @@ class V3Runner:
                 raise ValueError("V3 refresh produced no inner-search context")
             existing = {row["attempt"]: row for row in self.attempts if row["round"] == round_index}
             best = None
+            attempt_program = policy["program"]
+            best_program = None
             for attempt in range(1, self.protocol.max_inner_attempts + 1):
+                next_program = None
                 if attempt in existing:
                     record = existing[attempt]
                     candidate = _SavedCandidate(record) if record.get("candidate") else None
+                    if record.get("next_program"):
+                        attempt_program = parse_program(record["next_program"])
+                    elif record.get("program"):
+                        attempt_program = parse_program(record["program"])
                 else:
-                    search = self.inner_factory(program=policy["program"], context=context,
+                    search = self.inner_factory(program=attempt_program, context=context,
                                                 round_index=round_index, attempt=attempt,
                                                 excluded_ids=tuple(sorted(self.exposed)), quota=quota)
                     result = search.run() if hasattr(search, "run") else search()
                     candidate = getattr(result, "best", None)
+                    candidate_program = getattr(getattr(candidate, "request", None), "program", None)
+                    recorded_program = (candidate_program.to_dict()
+                                        if candidate_program is not None else attempt_program.to_dict())
                     score = None
                     if candidate is not None:
                         score = getattr(candidate, "score", None)
@@ -183,6 +193,11 @@ class V3Runner:
                             score = getattr(getattr(candidate, "validation", None), "total_value", None)
                     record = {"round": round_index, "attempt": attempt,
                               "search_status": getattr(result, "status", None),
+                              "program": recorded_program,
+                              "next_program": (result.next_program.to_dict()
+                                               if getattr(result, "next_program", None) is not None else None),
+                              "program_hash": (candidate_program.recipe_hash
+                                               if candidate_program is not None else attempt_program.recipe_hash),
                               "flow_path": getattr(result, "flow_path", None),
                               "flow_id": getattr(result, "flow_id", None),
                               "lexec_path": getattr(result, "lexec_path", None),
@@ -193,6 +208,7 @@ class V3Runner:
                                   "score": score,
                                   "validation_status": candidate.validation.status},
                               "valid": candidate is not None and getattr(getattr(candidate, "validation", None), "status", None) == "valid"}
+                    next_program = getattr(result, "next_program", None)
                     self.attempts.append(record)
                     self._save()
                 valid = bool(record.get("valid")) and candidate is not None
@@ -202,10 +218,14 @@ class V3Runner:
                         best = candidate
                         best_score = score
                         best_batch_id = candidate.request.batch.batch_id
+                        best_program = parse_program(record["program"]) if record.get("program") else attempt_program
                     else:
                         candidate_batch_id = record["candidate"]["batch_id"]
                         if (score, candidate_batch_id) > (best_score, best_batch_id):
                             best, best_score, best_batch_id = candidate, score, candidate_batch_id
+                            best_program = parse_program(record["program"]) if record.get("program") else attempt_program
+                if next_program is not None:
+                    attempt_program = next_program
             if best is None:
                 raise RuntimeError("V3 produced no feasible validated inner candidate")
             # The exact historical best BatchManifest, never a re-materialized list.
@@ -220,26 +240,67 @@ class V3Runner:
             repeated = set(batch.training_order) & self.exposed
             if repeated:
                 raise ValueError("V3 best batch reuses already exposed IDs")
-            trained = self.outer_train(model_ref=self.current, batch=batch, round_index=round_index,
-                                       attempt="best", program=policy["program"],
-                                       epoch_policy=self.protocol.epoch_policy,
-                                       dev_count=self.protocol.dev_count,
-                                       inner_mode=self.protocol.inner_mode)
+            import json
+            from self_curate.training.recovery import atomic_json
+            round_stage = self.output / f"round-{round_index}" / "v3-stage.json"
+            stage_identity = {"batch_id": batch.batch_id,
+                              "training_order": list(batch.training_order),
+                              "program_hash": (best_program or policy["program"]).recipe_hash,
+                              "round": round_index}
+            trained = None
+            decision = None
+            saved_stage = None
+            if round_stage.is_file():
+                saved_stage = json.loads(round_stage.read_text(encoding="utf-8"))
+                if saved_stage.get("identity") != stage_identity:
+                    raise ValueError("V3 round stage identity differs from the selected batch")
+                stage = saved_stage.get("stage")
+                if stage in ("trained_pending_evaluation", "evaluated_pending_commit", "committed"):
+                    trained = saved_stage.get("trained")
+                if stage in ("evaluated_pending_commit", "committed"):
+                    decision = saved_stage.get("decision")
+            if trained is None:
+                # No completed training receipt exists: resume the trainer from its
+                # own checkpoint set instead of blindly restarting the branch.
+                resume_training = bool(saved_stage
+                                       and saved_stage.get("stage") == "in_progress")
+                atomic_json(round_stage, {"stage": "in_progress", "identity": stage_identity})
+                trained = self.outer_train(model_ref=self.current, batch=batch, round_index=round_index,
+                                           attempt="best", program=(best_program or policy["program"]),
+                                           epoch_policy=self.protocol.epoch_policy,
+                                           dev_count=self.protocol.dev_count,
+                                           inner_mode=self.protocol.inner_mode,
+                                           resume=resume_training)
+                atomic_json(round_stage, {"stage": "trained_pending_evaluation",
+                                          "identity": stage_identity, "trained": trained})
             if not isinstance(trained, dict) or not trained.get("model_ref"):
                 raise ValueError("V3 outer training returned no model reference")
-            decision = self.acceptance(model_ref=self.current, trained=trained,
-                                       threshold=self.protocol.improvement_threshold,
-                                       policy=self.protocol.acceptance_policy, round_index=round_index)
+            if decision is None:
+                decision = self.acceptance(model_ref=self.current, trained=trained,
+                                           threshold=self.protocol.improvement_threshold,
+                                           policy=self.protocol.acceptance_policy,
+                                           round_index=round_index)
+                if not isinstance(decision, dict) or decision.get("outcome") not in ("accept", "reject"):
+                    raise ValueError("V3 acceptance must return accept/reject with evidence")
+                # Persist the decision before the commit so a crash cannot repeat
+                # development evaluation, exposure accounting or billing.
+                atomic_json(round_stage, {"stage": "evaluated_pending_commit",
+                                          "identity": stage_identity, "trained": trained,
+                                          "decision": decision})
             if not isinstance(decision, dict) or decision.get("outcome") not in ("accept", "reject"):
-                raise ValueError("V3 acceptance must return accept/reject with evidence")
+                raise ValueError("Saved V3 acceptance decision is invalid")
             if decision["outcome"] == "accept":
                 self.current = trained["model_ref"]
+            excluded_before = tuple(sorted(self.exposed))
             self.exposed.update(batch.training_order)
             best_attempt = next(a for a in self.attempts
                                 if a["round"] == round_index and a["candidate"]
                                 and a["candidate"]["batch_id"] == batch.batch_id)
             self.rounds.append({"round": round_index, "batch_id": batch.batch_id,
-                                "program_hash": policy["program"].recipe_hash,
+                                "program_hash": best_attempt.get("program_hash", policy["program"].recipe_hash),
+                                "policy_program_hash": policy["program"].recipe_hash,
+                                "baseline_model": trained.get("model_before"),
+                                "refresh_excluded_hash": digest(list(excluded_before)),
                                 "evidence_report": best_attempt.get("leval_path"),
                                 "flow_id": best_attempt.get("flow_id"),
                                 "training_order": list(batch.training_order),
@@ -251,4 +312,6 @@ class V3Runner:
                                 "cost_receipt": trained.get("cost_receipt"),
                                 "cost_receipt_hash": trained.get("cost_receipt_hash")})
             self._save()
+            atomic_json(round_stage, {"stage": "committed", "identity": stage_identity,
+                                      "trained": trained, "decision": decision})
         return self.state_path

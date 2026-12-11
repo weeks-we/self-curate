@@ -79,7 +79,9 @@ def safe_id(value):
 def event(root, name, **values):
     path = Path(root) / 'events.jsonl'
     path.parent.mkdir(parents=True, exist_ok=True)
-    # Each job owns its own log; distributed ranks log separately.
-    with path.open('a', encoding='utf-8') as stream:
+    # Each job owns its own log; distributed ranks log separately.  A shared
+    # hardlink or symlink is privatized/refused before the append.
+    from self_curate.experiments.fileappend import open_private_append
+    with open_private_append(path) as stream:
         stream.write(json.dumps({'time_utc': datetime.now(timezone.utc).isoformat(),
                                  'event': name, **values}, ensure_ascii=False) + '\n')

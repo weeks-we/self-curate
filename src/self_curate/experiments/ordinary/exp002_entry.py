@@ -201,7 +201,8 @@ def main(argv=None):
     parser.add_argument("--mode", choices=("v0", "v1", "v3"))
     parser.add_argument("--output", required=True)
     parser.add_argument("--resume", action="store_true")
-    parser.add_argument("--preflight", action="store_true",
+    parser.add_argument("--preflight", "--preflight-only", dest="preflight",
+                        action="store_true",
                         help="validate a server V3 bundle without executing it")
     args = parser.parse_args(argv)
     if args.preflight:

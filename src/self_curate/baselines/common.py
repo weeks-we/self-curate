@@ -83,7 +83,17 @@ def _atomic_write(path: Path, payload: str):
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temporary, path)
+        # Antivirus/indexers can briefly hold the destination on Windows.
+        # Retry publication only; never rewrite or duplicate the payload.
+        import time
+        for attempt in range(10):
+            try:
+                os.replace(temporary, path)
+                break
+            except PermissionError:
+                if attempt == 9:
+                    raise
+                time.sleep(0.1)
     except BaseException:
         try:
             os.unlink(temporary)

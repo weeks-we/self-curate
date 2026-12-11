@@ -1,0 +1,41 @@
+{
+  "schema": "ordinary-engineering-smoke-v1",
+  "profile": "engineering_smoke",
+  "approved": false,
+  "synthetic": false,
+  "models": [
+    "qwen3_4b",
+    "llama8b",
+    "mistral7b"
+  ],
+  "domain": "if",
+  "pool": null,
+  "dev": null,
+  "tokenizers": [],
+  "inner_mode": "nice",
+  "acceptance": "accept_completed",
+  "acceptance_reason": "engineering_smoke_accept_completed",
+  "rounds": 3,
+  "inner_attempts_per_round": 5,
+  "round_budgets": [
+    2,
+    2,
+    2
+  ],
+  "dev_count": 8,
+  "selection_quota": 2,
+  "scoring_assets": {
+    "scoring_model_ref": null,
+    "adam_state": null,
+    "adam_identity": null,
+    "coordinates": null
+  },
+  "framework_nice": {
+    "tasks": 20,
+    "rollouts_per_task": 20,
+    "projection_dimension": 8192,
+    "projection_seed": 42,
+    "adam_epsilon": 1e-08
+  },
+  "note": "synthetic=false only when real assets are injected; preflight must list missing scoring Adam."
+}

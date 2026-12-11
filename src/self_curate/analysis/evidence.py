@@ -418,8 +418,11 @@ def validate_report(report, investigator=None, *, flow_id=None):
     return True
 
 
-def analyze_nice(*, flow, influence_scores, task_directions, excluded_ids, training_exposure=None):
+def analyze_nice(*, flow, influence_scores, task_directions, excluded_ids,
+                 training_exposure=None, batch_surrogate=None, influence_available=None):
     """NICE analysis without inventing excluded-sample influence."""
+    if influence_available is True and not influence_scores:
+        raise ValueError("NICE analysis cannot claim availability with empty influence scores")
     included = set(flow.get("final_order") or [])
     scores = {i: float(v) for i, v in (influence_scores or {}).items() if i in included and v is not None}
     excluded = [i for i in excluded_ids if i not in included]
@@ -438,6 +441,10 @@ def analyze_nice(*, flow, influence_scores, task_directions, excluded_ids, train
         "excluded_influence_computed": False,
         "excluded_claim": "NOT_EVALUATED; excluded samples were not assigned NICE influence",
         "included_influence": scores,
+        "influence_available": bool(scores) if influence_available is None else bool(influence_available),
+        "analysis_status": "complete" if scores else "no_influence_available",
+        "batch_surrogate": batch_surrogate,
+        "batch_surrogate_name": "framework-nice-batch-mean-max-v1" if batch_surrogate is not None else None,
         "skill_counts": dict(sorted(skill.items())),
         "task_directions": list(task_directions or []),
         "training_exposure": training_exposure,
@@ -448,6 +455,8 @@ def analyze_nice(*, flow, influence_scores, task_directions, excluded_ids, train
 
 
 def analyze_sft(*, flow, before_report, after_report, training_exposure):
+    if before_report is None or after_report is None:
+        raise ValueError("SFT analysis requires an independent before and after report")
     before = {(row.get("task_id")): row for row in before_report.get("tasks", [])}
     after = {(row.get("task_id")): row for row in after_report.get("tasks", [])}
     common = sorted(set(before) & set(after))
@@ -456,6 +465,10 @@ def analyze_sft(*, flow, before_report, after_report, training_exposure):
     report = {
         "schema": "exp002-sft-analysis-v1",
         "flow_id": flow["flow_id"],
+        "before_report_hash": before_report.get("report_hash"),
+        "after_report_hash": after_report.get("report_hash"),
+        "before_model_hash": before_report.get("model_hash"),
+        "after_model_hash": after_report.get("model_hash"),
         "denominator": len(common),
         "flips": flips,
         "exposure": training_exposure,

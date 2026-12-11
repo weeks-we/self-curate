@@ -3,6 +3,24 @@ def build(job):
     import torch
     from transformers import AutoModelForCausalLM,AutoModelForImageTextToText
     cfg=job['training']
+    lora=cfg.get('parameterization')=='lora' or bool(cfg.get('lora'))
+    if cfg.get('method')=='lora' or lora:
+        from peft import LoraConfig,get_peft_model
+        settings=dict(cfg.get('lora') or {})
+        cls=AutoModelForImageTextToText if job['loader']=='AutoModelForImageTextToText' else AutoModelForCausalLM
+        model=cls.from_pretrained(job['model_path'],local_files_only=True,dtype=torch.bfloat16)
+        model.config.use_cache=False
+        for p in model.parameters():p.requires_grad_(False)
+        model=get_peft_model(model,LoraConfig(
+            r=int(settings.get('rank',8)),lora_alpha=int(settings.get('alpha',16)),
+            lora_dropout=float(settings.get('dropout',0.0)),bias='none',
+            target_modules=list(settings.get('target_modules') or (
+                'q_proj','k_proj','v_proj','o_proj','gate_proj','up_proj','down_proj')),
+            task_type='CAUSAL_LM'))
+        names=[n for n,p in model.named_parameters() if p.requires_grad]
+        if not names or any('lora_' not in n for n in names):
+            raise ValueError('LoRA attached no adapter-only trainable parameters')
+        return model,names
     if cfg.get('method')!='full':raise ValueError('EXP001/NICE require full-parameter models')
     if job['loader']=='AutoModelForImageTextToText' and cfg.get('require_optimized_linear_kernels',True):
         from fla.ops.gated_delta_rule import chunk_gated_delta_rule

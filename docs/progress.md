@@ -611,3 +611,124 @@ service-executed/complete-unwritten execute_count=1 and fallback `exact=false`),
 `runs/budget-tools-modes10.log`, `runs/native-side-effect-final.log`,
 `runs/context-side-effect-final.log`, `runs/server-side-effect-final.log`, 35/35 final checks and
 14/14 short checks.
+
+
+## 2026-12-10 EXP003 data/framework short-test preparation
+
+Added independent next-experiment configs, streaming sub-pool CLI
+(`preparation/subpool.py`), framework-internal NICE estimator
+(`framework_nice.py`), multi-turn last-assistant supervision support, improved
+V3 per-attempt evidence revision/best program binding/round policy, and the
+E01-E48 audit matrix. Local checks: `runs/final-next5.log` 39/39,
+`runs/verify-next4.log` 18/18 (`runs/baseline-short-verification-20261211-001734`),
+`runs/subpool-check5.log`, `runs/framework-nice3.log`,
+`runs/engineering-preflight1.log`, `runs/v3-next3.log`,
+`runs/server-next2.log`; ordinary smoke CPU-deps 50/50, base exit1 due missing
+`smolagents`. Real data/model/GPU/Adam/grader assets remain external.
+
+
+## 2026-12-11 DS???? R1-R11
+
+Fixed framework NICE target semantics (raw reward-weighted SUM/20, no Adam;
+candidate MEAN then named Adam), added NICE as inner ValidationProvider, added
+read-only Adam receipt verification, versioned last-assistant supervision with
+message_spans, family-aware sub-pool isolation and full request/checksum resume,
+tokenizer identity composition, callable site identity loading, V3 next_program/
+stage persistence and stricter accept_completed, plus E06/E11/E12/E14/E15 local
+defects. Remaining gaps are listed in docs/EXP003_REPAIR_R1_R11_ZH.md; no Git
+mutation and no real GPU/API/container run.
+
+## 2026-12-11 DS??????
+
+Local closure expanded: named Adam receipts now use flattened canonical named
+state with SHA/model/coordinate/step verification; V3 persists
+in_progress/trained_pending_evaluation/evaluated_pending_commit/committed and
+recovery reuses training/evaluation; sub-pool requests bind benchmark and
+isolation SHAs; labeled pending rows have an explicit M1 adapter; EXP003 plan
+consumption has a 102-branch/506-node/174-retirement mock with interruption
+resume; E16/E33/E39/E40/E44 have local fault-injection checks. Final checks
+41/41, short baseline 20/20, CPU-deps smoke 50 checks. Real assets, GPU,
+official graders, real dev/refresh/NICE adapters and the first matching named
+Adam checkpoint remain server work.
+
+## 2026-12-11 DS?????wiring?
+
+ServerPolicy now generates the initial_program through the real Lopt task
+protocol (parent_id=null) instead of accepting an executor-written program.
+ServerValidator derives every skill from the task-level report and refuses
+missing per-skill denominators; the fixed weighted total is recomputed from
+those values. Inner search now consumes the actual focused refresh context
+(callable or eligible-id dict), and Lopt initial/round-policy evidence is
+written. SFT analysis refuses a missing before report; NICE analysis refuses
+an empty influence claim and writes an explicit status. EXP003 plan CLI now
+supports mock/real/preflight/resume and single-model/domain/data selection.
+
+## 2026-12-11 DS??????
+
+Server V3 now generates the initial Lopt program through the real
+initial_program task and consumes focused refresh contexts; development
+reports must carry real per-skill denominators and the fixed weighted total is
+recomputed from them. SFT/NICE analysis guards and E04/E05/E45 local contracts
+are covered. EXP003 plan CLI has mock/real/preflight/resume and model/domain/data
+selection. Latest: final checks 41/41, short verification 20/20, CPU-deps smoke
+50 checks, server harness and engineering smoke pass. Real assets, real accepted
+round reports, GPU/FSDP2/vLLM/grader execution remain server work.
+
+## 2026-12-11 U1-U6 / LoRA / adapters / startup handoffs
+
+Implemented 2-D named Adam/LoRA coordinate flattening with explicit order,
+NICE batch main score plus explanatory skill values, cached dev ability report,
+project IF/refresh/NICE adapters, LoRA profile and PEFT training branch,
+real EXP003 training-plan and server-bundle generators, and two independent
+startup handoffs. E04 was corrected to reference the untouched EvalPlus cache
+row by path/SHA/index instead of claiming strict-JSON rejection. Local tiny
+LoRA receipt/NICE/save-load passed under the ai environment. Real Qwen/GPU/
+vLLM/grader and first matching LoRA Adam remain asset/server blockers.
+
+
+## 2026-12-11 ordinary matrix execution repair
+
+Added branch-specific model/LR/epoch configs, frozen nested Random materialization (and explicit historical ID import), mandatory 33-result three-base Initial receipts, branch leases and deterministic worker shards. Plans carry UTC run IDs; sessions append separate logs. New runtime template separates hardware bindings from approved research config. Default periodic recovery saves every 50 optimizer updates plus epoch nodes; recovery-only saves are included in retirement, while prescribed epoch evaluation is unchanged. Added repeated-draw avg@n/pass@k API with explicit confirmed protocols and identical Initial/SFT settings; AIME/HMMT avg@8 remains unconfirmed and is not silently enabled. Corrected IFScale key. Local CPU checks: runs/check_matrix_execution_review.py exit0 (102 selections, Initial gate/resume and no repeated training); actual tiny fast-tokenizer encode checked final-answer/EOS-only labels; sampled 8-draw metric/resume and recovery-node collection checked. Targeted compile passed after redirecting PYTHONPYCACHEPREFIX under runs (default external cache location was unwritable); git diff --check exit0. No GPU/container/API, no old EXP001 config edit, no Git staging/commit. Real three-model templates, native HF/FSDP2 saves/restores, grader/container, multi-host filesystem locks and repeated vLLM decoding remain server acceptance.
+
+
+2026-12-11 user confirmed avg@8 for AIME2025/AIME2026/HMMT Feb2026 in the new matrix. Config/runtime frozen together; implementation sampling settings temperature0.6/top_p0.95/seed42, 8 draws, no pass@8 primary. Initial and SFT share protocol; old single-draw Initial not reused. CPU matrix check passed with 33 logical Initial groups / 96 draw groups. No real inference/GPU executed.
+
+
+2026-12-11 final user correction: AIME25/AIME26/HMMT Feb2026 primary is pass@8, not avg@8. Eight stochastic draws (temperature0.6/top_p0.95/seed42; ADE-inspired shared non-thinking adaptation) plus a separate greedy pass@1. avg@8 remains auxiliary from the same draws. Config/runtime agree; fresh matching Initial required. No real inference executed.
+
+
+## 2026-12-11 三个新源均抽100k与原生schema修正
+
+- 用户确认OpenCodeInstruct/OpenMathInstruct-2/UltraIF全部抽样，目标各100000；按domain/problem_source/单多轮及用户轮数分层，seed42、最大余数比例分配、层内稳定hash，超长同层补取；不要求旧技能标签。
+- 修复UltraIF原生from/value history解析、数学problem_source/expected_answer保留、IF单轮benchmark题面别名和整族传递闭包隔离；benchmark从manifest枚举并核验SHA。新算法身份阻止复用旧staging。
+- sources_next接入现有lock/download并固定三模型revision；普通执行器接入真实NVML监控且适配授权UUID数量，runtime不得覆盖冻结训练数值。交接区分联网资产准备与离线GPU执行，补齐三领域命令。
+- 本轮验证：runs/check_native_subpools_review.py与runs/check_matrix_execution_review.py均exit0（native-subpools-review-final.log、matrix-native-review-final.log）；6400条真实来源记录解析通过，100条/领域测试池使用显式字符tokenizer；不是正式100k或三真实tokenizer验收。
+- 仍需服务器实际资产/GPU验收；独立Llama旧coding NICE控制的模型适配入口未据此宣称完成，历史未知现场错误仍保留unknown。未操作Git提交。
+
+
+## 2026-12-11 Llama NICE显式入口与HF下载授权
+
+- 新增exp003_nice_control.prepare/run，复用EXP001简化NICE数值；Llama仅通过exp003_llama_old_coding_nice_control显式profile启用，旧9B/4B白名单/三节点协议不改变。600条warmup×4epoch，20×20 rollout，3000候选，high/low各1000×两LR；只保存/评测最终125步，共4节点16结果。完成后验证成本再清理四分支；warmup及只读Adam仍保留供恢复身份核验。
+- 修复新控制恢复时将未启动warmup/分支误当resume的路径；已有native job沿用生产checkpoint身份检查，无job但有checkpoint拒绝静默重训。主矩阵三模型Initial gate与实时NVML仍在入口执行。
+- 新增ordinary source-access；download自动先检查实际文件HEAD权限，仓库元数据公开不冒充gated权重授权。完整本地模型缓存可复用；单个缓存Parquet不冒充完整多分片数据集。错误报告不保存token/headers/签名URL，记录401/403和仓库；Llama需获批个人HF账号的HF_TOKEN，推理API key不可替代。
+- 浏览核验六个官方仓库页面；Llama HF API gated=manual，Mistral gated=false；并未用执行端HF账号完成真实权重下载。handoff补授权步骤、离线边界、source-access及独立NICE启动命令。
+- 实际验收：check_source_access_review.py exit0（含拒绝/脱敏/缓存复用/单分片拒绝认证）；check_llama_nice_control_review.py exit0（四final节点/16结果、完成后恢复、旧profile不接受Llama）；native_subpools与matrix_execution exit0；nice_numeric exit0；check_next_configs修正旧脚本过期execute签名后exit0；ordinary包compileall与git diff --check exit0。检查为CPU/mock，不是真实模型/GPU/100k池验收。
+- 真实完整资产、三tokenizer准入池、FSDP2/vLLM/grader/NVML需执行端验收；历史未知现场错误仍为unknown。不提交/推送/合并Git。
+
+本轮最终补验：exp003_nice_control生产启动类在CPU/mock下经过全矩阵Initial→独立NICE→完成恢复，check_llama_nice_control_review.py exit0，输出runs/llama-nice-control-8wwvf1be。下载清单另修复Llama/Mistral误继承Qwen的family/parser，限定HF格式分片避免Mistral重复下载consolidated权重；跨配置身份检查exit0（runs/source-access-yb7gqep0）。交接补充PROJECT/PYTHONPATH导入本次checkout，CLI --help在正确src路径下exit0。
+
+
+## 2026-12-11 普通实验通篇复核与本地修复
+
+本轮限定普通三模型/新旧数据实验，Llama人工授权单列；没有下载目标权重、启动GPU/容器/付费API或操作Git提交。
+
+- training/ordinary.py：合并重复on_step_end，恢复每50步保存；rank0原子发布Dataset投影后barrier，避免多rank同时写文件。
+- backend.match_training_checkpoint：跳过没有training-cost完成标记的中断保存，保留并恢复前一完整节点；已发布节点损坏继续拒绝，不静默降级。
+- exp003_execute：Initial绑定生成/判分协议而非副本/并发资源；新bindings强制模型repo/revision/loader；按GPU UUID共享kernel lease；Initial与分支隔离mock/real；完成状态校验完整节点与retirement身份。exp003_plan增加source_code_hash，禁止源码变化后偷改hash恢复。
+- ordinary_tokenization：显式适配Mistral原生assistant trim，源messages不改，native渲染tokens必须一致；最后assistant和EOS监督，历史/user/pad不监督。subpool真实tokenizer准入复用encode_example验证mask/EOS，算法升级v4并验证tokenizer名称唯一。
+- workstation.cache_evalplus：复现并修复原生NaN/Infinity缓存被严格重编码拒绝的问题；原样复制官方JSONL，保留SHA/row_index引用及非有限字段诊断，绝不修改tests。
+- 新普通runtime关闭不需要的tool parser，删除旧六lane/优胜LR保留元数据。handoff补新bindings-output、ASSETS内PREP路径、完整lock/cache/benchmarks/seal/server-bindings命令、模型授权等待和真实smoke门禁。
+
+实际证据：独立新目录runs/exp003-full-review-xv4rl_3m/results.json统一47/47，未覆盖旧统一日志；后续修改相关专项重新运行：matrix-review-5waxli1s、exp003-audit-oyxiit4u、native-subpools-vm_yxdnc均exit0；fast tokenizer Mistral/EOS/准入拒绝exit0（显式synthetic）；evalplus-native-review-kxt6bu4b exit0；e_known_defects exit0（symlink权限分支仍只覆盖hardlink）；独立NICE完整入口llama-nice-control-frihqpso exit0。上述都是本轮CPU/mock，不是真实研究结果。
+
+本地未生成正式100k池或加载三家目标tokenizer/权重；FSDP2/vLLM/grader/NVML、云资源和共享锁文件系统必须执行端验收，历史unknown现场错误不追认已修。

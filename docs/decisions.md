@@ -459,3 +459,130 @@ strategy and identity.
 Evidence: `runs/side-effect-recovery9.log`, `runs/budget-tools-modes10.log`,
 `runs/native-side-effect-final.log`, `runs/context-side-effect-final.log`,
 `runs/server-side-effect-final.log`, `runs/final-side-effect3.log` (35/35).
+
+
+## 2026-12-10 EXP003 independent next-experiment profile
+
+Added independent `exp003_*` configs and `preparation/subpool.py`; old
+EXP001/EXP002 configs and receipts are unchanged. Sub-pool preparation uses
+pinned source revisions, streaming input, stable question/content/family identity,
+benchmark isolation, deterministic dev holdout/largest-remainder sampling,
+three-tokenizer common 8192 admission, atomic publication and resume identity.
+The new profile is `approved=false`; formal dev size remains pending.
+
+Framework-internal NICE is implemented as an estimator over the exact
+BatchManifest (`experiments/ordinary/framework_nice.py`), reusing fixed 20
+tasks/20 rollouts, SUM/20 target, MEAN candidate, read-only named Adam,
+CountSketch8192 and per-sample max. It does not create candidate pools,
+High/Low groups, warmup, extra LRs or optimizer steps. Missing scoring
+checkpoint/Adam is an explicit preflight block. The separate Llama old-Coding
+NICE control remains `exp003_llama_coding_nice_control.json` and is not the
+framework-internal NICE protocol.
+
+V3 now carries per-attempt next programs from the latest Leval report, records
+the best attempt's exact program hash, executes round_policy before evidence
+revision, and uses an explicit acceptance wrapper that synchronizes accepted
+model identities. Engineering smoke defaults to `inner_mode=nice` and
+`accept_completed` only in its own profile; research acceptance remains
+unchanged.
+
+
+## 2026-12-11 DS review repair
+
+Framework-internal NICE target is reward-weighted raw SUM-NLL / fixed 20; only
+the candidate direction receives the read-only named Adam transform. All-zero
+targets are explicitly non-comparable. NICE is an inner ValidationProvider,
+and dev evaluations cannot replace the NICE rank. Real named-Adam receipts use
+nice_optimizer.verify; synthetic CPU assets are marked as such.
+
+Supervision policy last_assistant_only_v1 is versioned and uses
+TokenizedConversation.message_spans. Sub-pool families are multi-valued,
+isolated across train/dev/benchmark, and include complete IF history context.
+Publication binds request identity, input SHAs, seed/dev policy and all output
+checksums; resume rejects any change/tamper. These repairs are local only;
+real data/model/Adam/grader assets remain external.
+
+## 2026-12-11 named Adam, stages, and isolation receipts
+
+Framework NICE accepts the canonical named Adam state from the shared
+nice_optimizer verifier; named parameters are flattened in sorted-name order
+for the target/candidate vectors and the before/after byte/array comparison.
+The receipt must bind file SHA, model identity, named shape/dtype, coordinates
+and step; synthetic assets stay explicitly marked.
+
+V3 round recovery is a four-stage durable state machine. A saved evaluation
+decision is reused, so a crash before commit cannot repeat training,
+development evaluation, exposure accounting or billing. EXP003 plan
+consumption is mock-only until real branch assets and a server backend are
+bound; the mock receipt is always synthetic. Sub-pool publication binds the
+benchmark and isolation question/family SHAs in addition to input SHAs.
+
+## 2026-12-11 initial program and focused inner context
+
+The initial Lopt program is generated once through the initial_program task
+and validated as a complete parent_id=null ProgramSpec; an executor-written
+program is only a fallback for explicit local tests. Development reports must
+provide real per-skill denominators; an overall value is never copied to every
+skill. Inner selection consumes the refresh result's focused context rather
+than rebuilding an unfiltered static view. Real accepted-model round reports
+remain the executing site's responsibility and are not replaced by the last
+inner surrogate.
+
+## 2026-12-11 U1-U6 and LoRA startup decisions
+
+Named Adam coordinates are explicit ordered parameter lists; 2-D Linear and
+LoRA A/B moments flatten only after receipt shape/order/step validation. NICE
+batch rank stays the sample-max mean; domain skill values are explanatory
+zero-weight fields, and missing skill coverage is an explicit failure. The
+framework LoRA profile is engineering-only: base frozen, r8/alpha16, micro1,
+world1, adapter-only optimizer state and ModelRef parameterization=lora.
+EvalPlus MBPP+ raw rows are referenced by pinned cache path/SHA/index; the
+native tests are not rewritten or reduced.
+
+
+## 2026-12-11 ordinary matrix execution repair
+
+Added branch-specific model/LR/epoch configs, frozen nested Random materialization (and explicit historical ID import), mandatory 33-result three-base Initial receipts, branch leases and deterministic worker shards. Plans carry UTC run IDs; sessions append separate logs. New runtime template separates hardware bindings from approved research config. Default periodic recovery saves every 50 optimizer updates plus epoch nodes; recovery-only saves are included in retirement, while prescribed epoch evaluation is unchanged. Added repeated-draw avg@n/pass@k API with explicit confirmed protocols and identical Initial/SFT settings; AIME/HMMT avg@8 remains unconfirmed and is not silently enabled. Corrected IFScale key. Local CPU checks: runs/check_matrix_execution_review.py exit0 (102 selections, Initial gate/resume and no repeated training); actual tiny fast-tokenizer encode checked final-answer/EOS-only labels; sampled 8-draw metric/resume and recovery-node collection checked. Targeted compile passed after redirecting PYTHONPYCACHEPREFIX under runs (default external cache location was unwritable); git diff --check exit0. No GPU/container/API, no old EXP001 config edit, no Git staging/commit. Real three-model templates, native HF/FSDP2 saves/restores, grader/container, multi-host filesystem locks and repeated vLLM decoding remain server acceptance.
+
+
+2026-12-11 user confirmed avg@8 for AIME2025/AIME2026/HMMT Feb2026 in the new matrix. Config/runtime frozen together; implementation sampling settings temperature0.6/top_p0.95/seed42, 8 draws, no pass@8 primary. Initial and SFT share protocol; old single-draw Initial not reused. CPU matrix check passed with 33 logical Initial groups / 96 draw groups. No real inference/GPU executed.
+
+
+2026-12-11 final user correction: AIME25/AIME26/HMMT Feb2026 primary is pass@8, not avg@8. Eight stochastic draws (temperature0.6/top_p0.95/seed42; ADE-inspired shared non-thinking adaptation) plus a separate greedy pass@1. avg@8 remains auxiliary from the same draws. Config/runtime agree; fresh matching Initial required. No real inference executed.
+
+
+## 2026-12-11 三个新源均抽100k与原生schema修正
+
+- 用户确认OpenCodeInstruct/OpenMathInstruct-2/UltraIF全部抽样，目标各100000；按domain/problem_source/单多轮及用户轮数分层，seed42、最大余数比例分配、层内稳定hash，超长同层补取；不要求旧技能标签。
+- 修复UltraIF原生from/value history解析、数学problem_source/expected_answer保留、IF单轮benchmark题面别名和整族传递闭包隔离；benchmark从manifest枚举并核验SHA。新算法身份阻止复用旧staging。
+- sources_next接入现有lock/download并固定三模型revision；普通执行器接入真实NVML监控且适配授权UUID数量，runtime不得覆盖冻结训练数值。交接区分联网资产准备与离线GPU执行，补齐三领域命令。
+- 本轮验证：runs/check_native_subpools_review.py与runs/check_matrix_execution_review.py均exit0（native-subpools-review-final.log、matrix-native-review-final.log）；6400条真实来源记录解析通过，100条/领域测试池使用显式字符tokenizer；不是正式100k或三真实tokenizer验收。
+- 仍需服务器实际资产/GPU验收；独立Llama旧coding NICE控制的模型适配入口未据此宣称完成，历史未知现场错误仍保留unknown。未操作Git提交。
+
+
+## 2026-12-11 Llama NICE显式入口与HF下载授权
+
+- 新增exp003_nice_control.prepare/run，复用EXP001简化NICE数值；Llama仅通过exp003_llama_old_coding_nice_control显式profile启用，旧9B/4B白名单/三节点协议不改变。600条warmup×4epoch，20×20 rollout，3000候选，high/low各1000×两LR；只保存/评测最终125步，共4节点16结果。完成后验证成本再清理四分支；warmup及只读Adam仍保留供恢复身份核验。
+- 修复新控制恢复时将未启动warmup/分支误当resume的路径；已有native job沿用生产checkpoint身份检查，无job但有checkpoint拒绝静默重训。主矩阵三模型Initial gate与实时NVML仍在入口执行。
+- 新增ordinary source-access；download自动先检查实际文件HEAD权限，仓库元数据公开不冒充gated权重授权。完整本地模型缓存可复用；单个缓存Parquet不冒充完整多分片数据集。错误报告不保存token/headers/签名URL，记录401/403和仓库；Llama需获批个人HF账号的HF_TOKEN，推理API key不可替代。
+- 浏览核验六个官方仓库页面；Llama HF API gated=manual，Mistral gated=false；并未用执行端HF账号完成真实权重下载。handoff补授权步骤、离线边界、source-access及独立NICE启动命令。
+- 实际验收：check_source_access_review.py exit0（含拒绝/脱敏/缓存复用/单分片拒绝认证）；check_llama_nice_control_review.py exit0（四final节点/16结果、完成后恢复、旧profile不接受Llama）；native_subpools与matrix_execution exit0；nice_numeric exit0；check_next_configs修正旧脚本过期execute签名后exit0；ordinary包compileall与git diff --check exit0。检查为CPU/mock，不是真实模型/GPU/100k池验收。
+- 真实完整资产、三tokenizer准入池、FSDP2/vLLM/grader/NVML需执行端验收；历史未知现场错误仍为unknown。不提交/推送/合并Git。
+
+本轮最终补验：exp003_nice_control生产启动类在CPU/mock下经过全矩阵Initial→独立NICE→完成恢复，check_llama_nice_control_review.py exit0，输出runs/llama-nice-control-8wwvf1be。下载清单另修复Llama/Mistral误继承Qwen的family/parser，限定HF格式分片避免Mistral重复下载consolidated权重；跨配置身份检查exit0（runs/source-access-yb7gqep0）。交接补充PROJECT/PYTHONPATH导入本次checkout，CLI --help在正确src路径下exit0。
+
+
+## 2026-12-11 普通实验通篇复核与本地修复
+
+本轮限定普通三模型/新旧数据实验，Llama人工授权单列；没有下载目标权重、启动GPU/容器/付费API或操作Git提交。
+
+- training/ordinary.py：合并重复on_step_end，恢复每50步保存；rank0原子发布Dataset投影后barrier，避免多rank同时写文件。
+- backend.match_training_checkpoint：跳过没有training-cost完成标记的中断保存，保留并恢复前一完整节点；已发布节点损坏继续拒绝，不静默降级。
+- exp003_execute：Initial绑定生成/判分协议而非副本/并发资源；新bindings强制模型repo/revision/loader；按GPU UUID共享kernel lease；Initial与分支隔离mock/real；完成状态校验完整节点与retirement身份。exp003_plan增加source_code_hash，禁止源码变化后偷改hash恢复。
+- ordinary_tokenization：显式适配Mistral原生assistant trim，源messages不改，native渲染tokens必须一致；最后assistant和EOS监督，历史/user/pad不监督。subpool真实tokenizer准入复用encode_example验证mask/EOS，算法升级v4并验证tokenizer名称唯一。
+- workstation.cache_evalplus：复现并修复原生NaN/Infinity缓存被严格重编码拒绝的问题；原样复制官方JSONL，保留SHA/row_index引用及非有限字段诊断，绝不修改tests。
+- 新普通runtime关闭不需要的tool parser，删除旧六lane/优胜LR保留元数据。handoff补新bindings-output、ASSETS内PREP路径、完整lock/cache/benchmarks/seal/server-bindings命令、模型授权等待和真实smoke门禁。
+
+实际证据：独立新目录runs/exp003-full-review-xv4rl_3m/results.json统一47/47，未覆盖旧统一日志；后续修改相关专项重新运行：matrix-review-5waxli1s、exp003-audit-oyxiit4u、native-subpools-vm_yxdnc均exit0；fast tokenizer Mistral/EOS/准入拒绝exit0（显式synthetic）；evalplus-native-review-kxt6bu4b exit0；e_known_defects exit0（symlink权限分支仍只覆盖hardlink）；独立NICE完整入口llama-nice-control-frihqpso exit0。上述都是本轮CPU/mock，不是真实研究结果。
+
+本地未生成正式100k池或加载三家目标tokenizer/权重；FSDP2/vLLM/grader/NVML、云资源和共享锁文件系统必须执行端验收，历史unknown现场错误不追认已修。

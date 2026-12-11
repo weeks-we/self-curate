@@ -11,6 +11,7 @@ def main(argv=None):
     sub=parser.add_subparsers(dest='command',required=True)
     p=sub.add_parser('lock');p.add_argument('--registry',default='configs/ordinary/sources.json');p.add_argument('--output',required=True)
     p=sub.add_parser('download');p.add_argument('--lock',required=True);p.add_argument('--storage',required=True);p.add_argument('--include-models',action='store_true')
+    p=sub.add_parser('source-access');p.add_argument('--lock',required=True);p.add_argument('--storage');p.add_argument('--output',required=True);p.add_argument('--include-models',action='store_true')
     p=sub.add_parser('preview');p.add_argument('--lock',required=True);p.add_argument('--key',required=True);p.add_argument('--output',required=True);p.add_argument('--count',type=int,default=3)
     p=sub.add_parser('export');p.add_argument('--lock',required=True);p.add_argument('--bindings',required=True);p.add_argument('--key',required=True);p.add_argument('--output',required=True)
     p=sub.add_parser('benchmarks');p.add_argument('--lock',required=True);p.add_argument('--bindings',required=True);p.add_argument('--output',required=True)
@@ -87,6 +88,11 @@ def main(argv=None):
     elif args.command=='lock':
         from .sources import resolve
         resolve(read(args.registry),args.output)
+    elif args.command=='source-access':
+        from .sources import check_access
+        result=check_access(read(args.lock),args.output,include_models=args.include_models,storage=args.storage)
+        print({'ready':result['ready'],'report':args.output})
+        if not result['ready']:raise SystemExit(1)
     elif args.command=='download':
         from .sources import download
         download(read(args.lock),args.storage,include_models=args.include_models,bindings_output=args.bindings_output)

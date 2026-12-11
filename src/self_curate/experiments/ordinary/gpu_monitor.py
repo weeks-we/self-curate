@@ -20,7 +20,7 @@ def monitor(backend,config,output):
         return
     import pynvml as nv
     ids=config['hardware']['gpu_uuids']
-    if len(ids)!=8 or len(set(ids))!=8:raise ValueError('GPU telemetry requires eight distinct authorized UUIDs')
+    if not ids or len(set(ids))!=len(ids):raise ValueError('GPU telemetry requires distinct authorized UUIDs')
     nv.nvmlInit()
     try:handles=[nv.nvmlDeviceGetHandleByUUID(u.encode()) for u in ids]
     except BaseException:

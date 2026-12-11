@@ -16,6 +16,25 @@ def has_weights(folder):
     return False
 
 
+def collect_with_recovery(output, epochs):
+    """Include recovery saves for retirement; whole epochs remain evaluation nodes."""
+    root=Path(output).resolve(); result=[]; whole=set()
+    for folder in root.glob('checkpoint-*'):
+        if folder.is_symlink() or not folder.resolve().is_relative_to(root):
+            raise ValueError('Unsafe checkpoint')
+        state=read(folder/'trainer_state.json'); cost=read(folder/'training-cost.json')
+        step=state['global_step']; epoch=state['epoch']
+        if folder.name!='checkpoint-'+str(step) or cost['global_step']!=step or not has_weights(folder):
+            raise ValueError('Incomplete recovery checkpoint')
+        exact=abs(epoch-round(epoch))<1e-6
+        if exact:whole.add(int(round(epoch)))
+        result.append({'epoch':int(round(epoch)) if exact else float(epoch),
+                       'global_step':step,'path':str(folder),'recovery_only':not exact})
+    if whole != set(range(1,epochs+1)):
+        raise ValueError('Missing whole-epoch checkpoints')
+    return sorted(result,key=lambda r:r['global_step'])
+
+
 def collect(output,epochs):
     root=Path(output).resolve();found={}
     for folder in root.glob('checkpoint-*'):

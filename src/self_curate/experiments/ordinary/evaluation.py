@@ -7,6 +7,37 @@ from threading import BoundedSemaphore
 from .common import digest, read, write, rows, sha, event
 
 
+def _await_results(futures,output):
+    """Consume every future; persist per-task failure before re-raising later."""
+    results=[];failures=[]
+    total=len(futures)
+    for index,future in enumerate(as_completed(futures),1):
+        task=futures[future][1]
+        try:
+            results.append(future.result())
+        except Exception as exc:
+            record={'task_id':task.get('id'),'benchmark':task.get('benchmark'),
+                    'error_type':type(exc).__name__,'error':str(exc),
+                    'identity_hash':digest(task),'status':'failed'}
+            path=output/'failures'/(digest(task.get('id') or index)+'.json')
+            write(path,record)
+            failures.append({'task_id':record['task_id'],'path':str(path.resolve()),
+                             'error_type':record['error_type']})
+        if index%25==0 or index==total:
+            print(f'  generation {index}/{total}',flush=True)
+    return results,failures
+
+
+def _generation_summary(identity,results,failures,started):
+    return {'identity':identity,'count':len(results),'failed_count':len(failures),
+            'failures':list(failures),'status':'failed' if failures else 'completed',
+            'input_tokens':sum(u['input_tokens'] for r in results for u in r['usage']),
+            'output_tokens':sum(u['output_tokens'] for r in results for u in r['usage']),
+            'summed_request_seconds':sum(r['wall_seconds'] for r in results),
+            'wall_seconds':time.monotonic()-started,
+            'truncated_answers':sum(u['finish_reason']=='length' for r in results for u in r['usage'])}
+
+
 def generate(tasks_file,output,*,endpoints,model_id,model_hash,protocol,api_key_env='VLLM_API_KEY',proxy_test=False,tokenizer=None):
     from openai import OpenAI
     output=Path(output); output.mkdir(parents=True,exist_ok=True)
@@ -56,8 +87,12 @@ def generate(tasks_file,output,*,endpoints,model_id,model_hash,protocol,api_key_
             else:
                 write(turn_file,{'status':'pending','identity_hash':digest(identity),'task_id':task['id']})
                 with slots[index%len(clients)]:
+                    sampling={}
+                    if 'seed' in protocol:
+                        sampling['seed']=(int(protocol['seed'])+int(digest(task['id'])[:8],16)+turn_index)%(2**31)
                     response=clients[index%len(clients)].chat.completions.create(
-                        model=model_id,messages=messages,temperature=0,top_p=1,max_tokens=max_tokens,extra_body=body)
+                        model=model_id,messages=messages,temperature=protocol.get('temperature',0),
+                        top_p=protocol.get('top_p',1),max_tokens=max_tokens,extra_body=body,**sampling)
                 answer=response.choices[0].message.content or ''
                 one_usage={'input_tokens':response.usage.prompt_tokens,'output_tokens':response.usage.completion_tokens,
                            'finish_reason':response.choices[0].finish_reason,
@@ -74,18 +109,16 @@ def generate(tasks_file,output,*,endpoints,model_id,model_hash,protocol,api_key_
         return result
     # A worker slot maps deterministically to a replica. Actual engine concurrency is bounded separately.
     with ThreadPoolExecutor(max_workers=len(clients)*protocol['max_num_seqs_per_replica']) as executor:
-        futures=[executor.submit(one,item) for item in enumerate(values)]
-        results=[]
-        for index,future in enumerate(as_completed(futures),1):
-            results.append(future.result())
-            if index%25==0 or index==len(values):
-                print(f'  generation {index}/{len(values)}',flush=True)
-    write(output/'generation.json',{'identity':identity,'count':len(results),
-          'input_tokens':sum(u['input_tokens'] for r in results for u in r['usage']),
-          'output_tokens':sum(u['output_tokens'] for r in results for u in r['usage']),
-          'summed_request_seconds':sum(r['wall_seconds'] for r in results),
-          'wall_seconds':time.monotonic()-batch_started,
-          'truncated_answers':sum(u['finish_reason']=='length' for r in results for u in r['usage'])})
+        futures={executor.submit(one,item): item for item in enumerate(values)}
+        results,failures=_await_results(futures,output)
+        if failures:
+            # Every successful task is already durable; preserve the failures and
+            # stop the batch explicitly instead of silently dropping progress.
+            write(output/'generation.json',_generation_summary(
+                identity,results,failures,batch_started))
+            raise RuntimeError('Generation failed for '+str(len(failures))+' task(s); '
+                               'see generation.json and failures/')
+    write(output/'generation.json',_generation_summary(identity,results,(),batch_started))
     return output
 
 

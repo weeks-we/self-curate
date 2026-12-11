@@ -17,12 +17,24 @@ def cache_evalplus(storage,keys=None):
         source=Path(loader());target=root/(key+'.jsonl')
         opener=gzip.open if source.suffix=='.gz' else open
         with opener(source,'rt',encoding='utf-8') as stream:
-            values=[json.loads(line) for line in stream if line.strip()]
+            native_text=stream.read()
+        values=[json.loads(line) for line in native_text.splitlines() if line.strip()]
         if not values or any('plus_input' not in r for r in values):
             raise ValueError('EvalPlus enhanced tests are missing')
         if target.exists():
-            if list(rows(target))!=values:raise ValueError('Existing EvalPlus release changed')
-        else:jsonl(target,values)
+            # Official tests can contain nonfinite numeric inputs. Compare their
+            # native JSON representation without weakening strict project JSON.
+            canonical=lambda v:json.dumps(v,sort_keys=True,separators=(',',':'),allow_nan=True)
+            if canonical(list(rows(target)))!=canonical(values):raise ValueError('Existing EvalPlus release changed')
+        else:
+            # Preserve the official cache payload, not a lossy re-encoding of tests.
+            from .common import atomic_replace,run_id
+            temporary=target.with_name(target.name+'.'+run_id()+'.tmp')
+            try:
+                with temporary.open('x',encoding='utf-8',newline='') as stream:stream.write(native_text)
+                atomic_replace(temporary,target)
+            finally:
+                if temporary.exists():temporary.unlink()
         result[key]={'path':str(target.resolve()),'sha256':sha(target),'count':len(values)}
     manifest=root/'manifest.json'
     prior=read(manifest) if manifest.is_file() else {}
@@ -84,6 +96,7 @@ def bindings(lock_file,source_bindings,benchmarks_file,storage,project,run_root,
         for file in set(index['weight_map'].values()):
             if not (path/file).is_file():raise ValueError('Missing model shard: '+file)
         models[key]={'path':str(path.resolve()),'loader':spec['loader'],
+                     'repo':spec['repo'],'revision':spec['revision'],
                      'model_hash':digest({'revision':spec['revision'],'index':sha(indexes[0])})}
     grader_keys={'livecodebench':'lcb_grader','humaneval_plus':'evalplus_grader',
         'mbpp_plus':'evalplus_grader','bigcodebench':'bcb_grader',

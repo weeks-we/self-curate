@@ -86,7 +86,38 @@ def plan(config, pools, output, *, synthetic=False):
 
 def code_hash():
     source=Path(__file__).parents[2]
-    return digest({str(p.relative_to(source)):sha(p) for p in sorted(source.rglob('*.py'))})
+    return digest({str(p.relative_to(source)):sha(p) for p in sorted(source.rglob('*'))
+                   if p.is_file() and '__pycache__' not in p.parts and p.suffix != '.pyc'})
+
+
+def import_manifest():
+    """Actual loaded ``self_curate`` module paths, not only tracked source files."""
+    import sys
+    import self_curate
+    root=Path(self_curate.__file__).resolve().parent
+    records={}
+    for name,module in sorted(sys.modules.items()):
+        if not name.startswith('self_curate'):
+            continue
+        file=getattr(module,'__file__',None)
+        if not file:
+            continue
+        path=Path(file).resolve()
+        if not path.is_file():
+            raise ValueError('Imported runtime module file is missing: '+name)
+        records[name]=str(path)
+    return {'package_root':str(root),'modules':records}
+
+
+def verify_import_origins():
+    value=import_manifest()
+    root=Path(value['package_root'])
+    outside={name:path for name,path in value['modules'].items()
+             if not Path(path).is_relative_to(root)}
+    if outside:
+        raise ValueError('Runtime imported self_curate code from outside the frozen source tree: '
+                         + str(sorted(outside)))
+    return value
 
 
 def execute(plan_file,backend,*,resume=False):
@@ -96,6 +127,7 @@ def execute(plan_file,backend,*,resume=False):
         raise ValueError('Plan was modified')
     if value['source_code_hash']!=code_hash():
         raise ValueError('Source changed after plan freeze; create a new plan')
+    runtime_manifest=verify_import_origins()
     config=value['config']
     if value.get('nice_plan'):
         if sha(value['nice_plan'])!=value['nice_plan_sha256']:raise ValueError('Integrated NICE plan changed')
@@ -185,7 +217,15 @@ def execute(plan_file,backend,*,resume=False):
             from .nice_experiment import execute as execute_nice
             execute_nice(value['nice_plan'],backend,output/'nice',resume=resume)
             nice_results=read(output/'nice/complete.json')
+        effective_global_batch=(config['training']['micro_batch_size']
+            * config['training']['gradient_accumulation_steps']
+            * config['training']['world_size'])
+        if effective_global_batch != config['training']['global_batch_size']:
+            raise ValueError('Resolved effective global batch differs from frozen config')
         completion={'plan_hash':value['plan_hash'],'backend':backend.kind,'jobs':len(value['jobs']),
+            'effective_global_batch':effective_global_batch,
+            'import_origins_verified':True,
+            'import_package_root':runtime_manifest['package_root'],
             'results':state['completed'],'evaluation_results':sum(len(r.get('evaluations',{})) for r in state['completed'].values()),
             'phase':'training_evaluation_complete','nice':nice_results,'checkpoint_selection':state.get('checkpoint_selection'),
             'execution_order':['initial','ordinary']+(['nice_coding'] if nice_results else [])+['label_publication']}

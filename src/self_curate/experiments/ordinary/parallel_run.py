@@ -203,7 +203,7 @@ def nice_jobs(plan,base,backend,root,state,state_file,resume):
         job={**selection,'job_id':'nice-'+key,'domain':'coding','method':group,'benchmarks':plan['nice']['evaluation']['benchmarks']}
         folder=Path(root)/'branches'/key;folder.mkdir(parents=True,exist_ok=True)
         prior=pipe.record(key)
-        expected=['progress-'+str(i)+'/'+b for i in range(1,4) for b in ['taco_dev']+job['benchmarks']]
+        expected=['progress-'+str(i)+'/'+b for i in range(1,len(steps)+1) for b in ['taco_dev']+job['benchmarks']]
         from .checkpoint_lifecycle import verify_retired,retire
         if verify_retired(folder,prior,lane,expected):
             marker=folder/'checkpoint-retirement.json'
@@ -211,7 +211,12 @@ def nice_jobs(plan,base,backend,root,state,state_file,resume):
             return
         pipe.put(key,'train',group=group,learning_rate=lr)
         if 'model' not in prior:
-            model=lane.train(job,cfg,folder,resume=resume);pipe.put(key,'model_published',model=model)
+            branch_resume=resume
+            if plan['main'].get('experiment')=='exp003_llama_old_coding_nice_control':
+                branch_resume=resume and (folder/'training/job.json').is_file()
+                if resume and not branch_resume and any((folder/'training').glob('checkpoint-*')):
+                    raise ValueError('NICE checkpoints without matching native job identity')
+            model=lane.train(job,cfg,folder,resume=branch_resume);pipe.put(key,'model_published',model=model)
         else:model=prior['model']
         stages=model['epoch_checkpoints']
         if [v['global_step'] for v in stages]!=steps:raise ValueError('Wrong NICE progress checkpoints')
@@ -223,7 +228,7 @@ def nice_jobs(plan,base,backend,root,state,state_file,resume):
                 pipe.evaluate(lane,cfg,job,model,benchmark,stage_folder,key,name+'/'+benchmark,resume,
                     tasks=plan['tasks'] if benchmark=='taco_dev' else None)
         pipe.wait_job(key)
-        if cfg['runtime'].get('checkpoint_cleanup',{}).get('enabled'):
+        if cfg['runtime'].get('checkpoint_cleanup',{}).get('enabled') and not cfg['runtime']['checkpoint_cleanup'].get('defer_to_control_complete'):
             if hasattr(lane,'stop'):lane.stop()
             result=retire(folder,pipe.record(key),lane,expected,preserve_last=cfg['runtime']['checkpoint_cleanup'].get('preserve_last',False))
             pipe.put(key,'checkpoints_retired',retirement=result)

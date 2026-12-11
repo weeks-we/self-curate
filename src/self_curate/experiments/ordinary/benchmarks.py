@@ -7,13 +7,16 @@ from self_curate.preparation.ordinary import normalize_question
 
 
 def decode(value):
-    if not isinstance(value,str):
-        return value
-    try:
-        return json.loads(value)
-    except json.JSONDecodeError:
-        # Multi-IF CSV stores escaped quotes inside JSON-valued cells.
-        return json.loads(value.replace('\\"','"'))
+    """Decode JSON-valued CSV cells, including one nested string layer."""
+    for _ in range(2):
+        if not isinstance(value, str):
+            return value
+        try:
+            value = json.loads(value)
+        except json.JSONDecodeError:
+            # Multi-IF CSV stores escaped quotes inside JSON-valued cells.
+            value = json.loads(value.replace('\\"', '"'))
+    return value
 
 
 def missing_turn_fields(row):
@@ -88,6 +91,38 @@ def task(key, row, *, source_revision=None, row_index=None):
             'prompt':prompt,'turns':turns,'reference':gold,'raw':row}
 
 
+def nonfinite_fields(value, prefix=""):
+    import math
+    found = []
+    if isinstance(value, dict):
+        for key, item in value.items():
+            found.extend(nonfinite_fields(item, prefix + "/" + str(key)))
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            found.extend(nonfinite_fields(item, prefix + "/" + str(index)))
+    elif isinstance(value, float) and not math.isfinite(value):
+        found.append(prefix.lstrip("/"))
+    return found
+
+
+def evalplus_raw_reference(key, asset, row_index, row):
+    """Versioned reference to the untouched native EvalPlus cache row.
+
+    The grader only needs the native task_id from this cache; the actual tests
+    remain in the pinned EvalPlus data file and are never rewritten.
+    """
+    return {
+        "schema": "evalplus-raw-ref-v1",
+        "benchmark": key,
+        "cache_path": str(Path(asset["path"]).resolve()),
+        "cache_sha256": asset["sha256"],
+        "row_index": int(row_index),
+        "task_id": row.get("task_id"),
+        "nonfinite_fields": nonfinite_fields(row),
+        "note": "Original cache row is referenced, not serialized; tests are not changed.",
+    }
+
+
 def load_local(root, spec):
     root=Path(root)
     if spec.get('jsonl_files'):
@@ -139,6 +174,10 @@ def prepare_benchmarks(lock, bindings, output):
                     continue
             value=row if key=='ifscale' else task(key,row,source_revision=spec.get('revision'),row_index=index)
             if value is not None:
+                if key in ('humaneval_plus','mbpp_plus'):
+                    value = {**value,
+                             "raw": evalplus_raw_reference(key, asset, index, row),
+                             "raw_encoding": "evalplus-raw-ref-v1"}
                 values.append(value)
         if not values or len({v['id'] for v in values})!=len(values):
             raise ValueError('Empty/duplicate benchmark IDs: '+key)

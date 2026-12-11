@@ -17,6 +17,58 @@ SENSITIVE = re.compile(
     r"(?i)(api[_-]?key|authorization|password|secret|access[_-]?token|refresh[_-]?token)$"
 )
 
+GATE_STAGES = (
+    "inputs_ready",
+    "assembled",
+    "archive_verified",
+    "semantic_reviewed",
+    "delivered",
+)
+
+
+class DeliveryGate:
+    """Persisted archive gate; missing inputs cannot be skipped by rerunning."""
+
+    def __init__(self, output):
+        self.path = Path(output) / "delivery-gate.json"
+        self.value = read_json(self.path) if self.path.exists() else {
+            "schema": "delivery-gate-v1", "stage": None, "history": []
+        }
+
+    @property
+    def status(self):
+        return self.value.get("stage")
+
+    def advance(self, stage, *, inputs=(), evidence=None):
+        if stage not in GATE_STAGES:
+            raise ValueError("Unknown delivery gate stage: " + stage)
+        current = self.status
+        current_index = -1 if current is None else GATE_STAGES.index(current)
+        target_index = GATE_STAGES.index(stage)
+        if target_index <= current_index:
+            return self.value
+        if target_index != current_index + 1:
+            raise ValueError("Delivery gate cannot skip from " + str(current) + " to " + stage)
+        files = {}
+        for raw in inputs:
+            path = Path(raw)
+            if not path.is_file() or path.is_symlink() or path.stat().st_size == 0:
+                raise ValueError("Delivery gate input is missing/empty: " + str(path))
+            files[str(path)] = file_sha256(path)
+        entry = {
+            "stage": stage,
+            "inputs": files,
+            "evidence": evidence or {},
+            "previous": current,
+        }
+        self.value = {
+            "schema": "delivery-gate-v1",
+            "stage": stage,
+            "history": list(self.value.get("history", [])) + [entry],
+        }
+        atomic_json(self.path, self.value)
+        return self.value
+
 
 def redact(value):
     if isinstance(value, dict):
@@ -83,6 +135,9 @@ def export_bundle(run, output=None):
         "Delivery must be outside immutable run output",
     )
     output.mkdir(parents=True, exist_ok=False)
+    gate = DeliveryGate(output)
+    gate.advance("inputs_ready", inputs=[root / "completion.json", root / "summary.json"],
+                 evidence={"run": str(root)})
     rows = []
     for metric in summary["initial_development"]["metrics"]:
         rows.append(
@@ -315,6 +370,9 @@ def export_bundle(run, output=None):
                 hashlib.sha256(z.read(name)).hexdigest() == row["packed_sha256"],
                 "Packed evidence changed",
             )
+    gate.advance("assembled", inputs=[archive])
+    gate.advance("archive_verified", inputs=[archive],
+                 evidence={"sha256": file_sha256(archive), "entries": len(entries)})
     (output / "SHA256SUMS.txt").write_text(
         file_sha256(archive) + "  results.zip\n", encoding="utf-8"
     )
@@ -328,11 +386,19 @@ def export_bundle(run, output=None):
             "evidence_files": len(entries),
         },
     )
+    gate.advance("semantic_reviewed",
+                 inputs=[output / "summary.json", output / "results.csv",
+                         output / "READ_ME.txt", output / "bundle-verification.json"],
+                 evidence={"manifest_entries": len(entries)})
+    gate.advance("delivered", inputs=[output / "bundle-verification.json", archive],
+                 evidence={"sha256": file_sha256(archive)})
     return output
 
 
 def verify_bundle(output):
     output = Path(output)
+    require(DeliveryGate(output).status == "delivered",
+            "Delivery gate did not reach delivered")
     receipt = read_json(output / "bundle-verification.json")
     archive = output / "results.zip"
     require(
