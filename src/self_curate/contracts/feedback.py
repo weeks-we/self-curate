@@ -126,10 +126,9 @@ class ValidationResult(WorkflowRecord):
         if self.status == "valid":
             require(
                 bool(self.skill_values)
-                and all(v.value is not None for v in self.skill_values)
                 and self.total_value is not None
                 and all(v.passed is not None for v in self.constraints),
-                "Valid external result needs complete numeric observations",
+                "Valid external result needs a rankable total and constraint outcomes",
             )
         else:
             require(

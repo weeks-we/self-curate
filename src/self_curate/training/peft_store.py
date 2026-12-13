@@ -1,6 +1,6 @@
 """Local Transformers/PEFT LoRA store; no implicit model download or base update."""
 
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, fields
 from pathlib import Path
 import re
 from self_curate.contracts import digest
@@ -78,7 +78,19 @@ class LoRASettings:
 
     @classmethod
     def from_dict(cls, value):
-        row = dict(value)
+        """Strictly split algorithm fields from orchestration fields."""
+        algorithm = {field.name for field in fields(cls)}
+        orchestration = {
+            "parameterization", "base_frozen", "world_size", "micro_batch_size",
+            "gradient_accumulation_steps", "global_batch_size", "max_length",
+            "max_len", "context_tokens", "agent_context_tokens",
+            "agent_context_tokens_max", "rounds", "inner_attempts_per_round",
+            "round_budgets", "learning_rate", "epochs", "seed", "engineering_only",
+        }
+        unknown = sorted(set(value) - algorithm - orchestration)
+        if unknown:
+            raise ValueError("Unknown LoRA profile fields: " + str(unknown))
+        row = {key: value[key] for key in value if key in algorithm}
         if "target_modules" in row:
             row["target_modules"] = tuple(row["target_modules"])
         return cls(**row)
@@ -90,25 +102,30 @@ class LoRASettings:
     def resolve(self, model):
         import torch
 
-        found = [
-            name
-            for name, module in model.named_modules()
-            if isinstance(module, torch.nn.Linear)
-            and (
-                name == self.language_path or name.startswith(self.language_path + ".")
-            )
-            and name.rsplit(".", 1)[-1] in self.target_modules
-        ]
+        forbidden = ("visual", "vision", "lm_head", "embed_tokens", "wte", "wpe")
+        scoped, fallback = [], []
+        for name, module in model.named_modules():
+            if not isinstance(module, torch.nn.Linear):
+                continue
+            if name.rsplit(".", 1)[-1] not in self.target_modules:
+                continue
+            if any(part in name.split(".") for part in forbidden):
+                continue
+            fallback.append(name)
+            if (name == self.language_path
+                    or name.startswith(self.language_path + ".")
+                    or name.startswith("model.")):
+                scoped.append(name)
+        found = scoped or fallback
         require(
             bool(found),
             "No configured text linear modules matched; inspect the pinned model architecture",
         )
+        # Qwen3-4B CausalLM uses model.layers.*; Qwen3.5 multimodal uses
+        # model.language_model.*. Both are accepted only through real module names.
         require(
-            all(
-                not any(p in n.split(".") for p in ("visual", "vision", "lm_head"))
-                for n in found
-            ),
-            "LoRA target leaked outside the text backbone",
+            all("lora" not in name.lower() for name in found),
+            "LoRA target matched an existing adapter parameter",
         )
         return tuple(sorted(found))
 
@@ -167,7 +184,7 @@ class PeftModelStore:
         require(
             bool(self.resolved_targets)
             and all(
-                n.startswith(settings.language_path + ".")
+                (n.startswith(settings.language_path + ".") or n.startswith("model."))
                 and n.rsplit(".", 1)[-1] in settings.target_modules
                 for n in self.resolved_targets
             ),
@@ -209,8 +226,9 @@ class PeftModelStore:
 
         require(self.dtype in ("bfloat16", "float32"), "Unsupported model precision")
         require(
-            self.loader in ("AutoModelForImageTextToText", "AutoModelForMultimodalLM"),
-            "Use a compatible multimodal auto loader for the pinned model",
+            self.loader in ("AutoModelForImageTextToText", "AutoModelForMultimodalLM",
+                            "AutoModelForCausalLM"),
+            "Use a compatible text/multimodal auto loader for the pinned model",
         )
         model = getattr(transformers, self.loader).from_pretrained(
             str(self.base_path),
@@ -255,8 +273,12 @@ class PeftModelStore:
         from types import MethodType
         from .chunked_loss import causal_loss_sum
 
-        language = model.get_base_model().get_submodule(self.settings.language_path)
-        head = model.get_base_model().get_output_embeddings()
+        base_model = model.get_base_model()
+        try:
+            language = base_model.get_submodule(self.settings.language_path)
+        except AttributeError:
+            language = getattr(base_model, "model", base_model)
+        head = base_model.get_output_embeddings()
 
         def loss_sum(this, input_ids, attention_mask, labels):
             from .chunked_loss import activation_context
@@ -293,6 +315,9 @@ class PeftModelStore:
             "Training branches must share the exact initial adapter",
         )
         return self._load(reference, self.initial_adapter)
+
+    def load_adapter(self, reference, path):
+        return self._load(reference, path)
 
     def load_checkpoint(self, reference, checkpoint):
         folder = Path(checkpoint)

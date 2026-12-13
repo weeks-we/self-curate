@@ -10,6 +10,7 @@ is recorded as unknown and blocks further formal calls.
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import threading
 import time
@@ -53,6 +54,7 @@ class ApiBudget:
     output_price_per_mtok: float | None
     cache_read_price_per_mtok: float | None = None
     cache_write_price_per_mtok: float | None = None
+    use_provider_catalog_cost: bool = False
 
     def __post_init__(self):
         if not self.model_id or "<" in str(self.model_id):
@@ -96,7 +98,7 @@ class ApiBudget:
 
     def _reserved(self):
         rows = self._rows()
-        completed = {row.get("call_id") for row in rows if row.get("status") in ("completed", "failed", "unknown")}
+        completed = set(self._settled_by_call())
         reserved = [row for row in rows if row.get("status") == "reserved" and row.get("call_id") not in completed]
         return {
             "calls": len(reserved),
@@ -105,14 +107,35 @@ class ApiBudget:
             "api_usd": sum(float(row.get("reserved_api_usd") or 0.0) for row in reserved),
         }
 
+    def _settled_by_call(self):
+        result = {}
+        for row in self._rows():
+            if row.get("status") in ("completed", "failed", "unknown") and row.get("call_id"):
+                result[row["call_id"]] = row
+            elif (row.get("status") == "reconciled"
+                  and row.get("disposition") == "accept_unknown_estimate"):
+                result[row["call_id"]] = row
+        return result
+
     def spent(self):
-        rows = self._rows()
+        rows = list(self._settled_by_call().values())
+        def accounted_cost(row):
+            fallback = float(row.get("budget_cost_usd", row.get("api_usd")) or 0.0)
+            provider = row.get("provider_usage")
+            if (self.use_provider_catalog_cost and row.get("status") == "completed"
+                    and row.get("response_id") and isinstance(provider, dict)):
+                value = provider.get("list_cost")
+                if (isinstance(value, (int, float)) and not isinstance(value, bool)
+                        and math.isfinite(value) and value >= 0):
+                    return float(value)
+            return fallback
         return {
-            "calls": sum(1 for row in rows if row.get("status") in ("completed", "failed", "unknown")),
-            "input_tokens": sum(int(row.get("api_input_tokens") or 0) for row in rows),
-            "output_tokens": sum(int(row.get("api_output_tokens") or 0) for row in rows),
-            "api_usd": sum(float(row.get("api_usd") or 0.0) for row in rows),
+            "calls": len(rows),
+            "input_tokens": sum(int(row.get("budget_input_tokens", row.get("api_input_tokens")) or 0) for row in rows),
+            "output_tokens": sum(int(row.get("budget_output_tokens", row.get("api_output_tokens")) or 0) for row in rows),
+            "api_usd": sum(accounted_cost(row) for row in rows),
             "unknown": sum(1 for row in rows if row.get("status") == "unknown"),
+            "accepted_unknown": sum(1 for row in rows if row.get("disposition") == "accept_unknown_estimate"),
         }
 
     def check(self, *, estimated_input_tokens=0, max_output_tokens=0):
@@ -160,39 +183,69 @@ class ApiBudget:
 
     def settle(self, call_id, *, model, usage, status="completed", error=None):
         with self._lock:
+            previous = next((row for row in self._rows()
+                             if row.get("call_id") == call_id
+                             and row.get("status") in ("completed", "failed", "unknown")),
+                            None)
+            if previous is not None:
+                # Idempotent settlement; a second response cannot charge twice.
+                return previous
             if status == "completed" and not isinstance(usage, dict):
                 status = "unknown"
-            input_tokens = output_tokens = cache_read = cache_write = 0
-            if isinstance(usage, dict):
-                input_tokens = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
-                output_tokens = int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
+            known = status == "completed" and isinstance(usage, dict)
+            input_tokens = output_tokens = cache_read = cache_write = None
+            if known:
+                input_tokens = usage.get("prompt_tokens", usage.get("input_tokens"))
+                output_tokens = usage.get("completion_tokens", usage.get("output_tokens"))
                 details = usage.get("prompt_tokens_details") or usage.get("input_tokens_details") or {}
-                cache_read = int(details.get("cached_tokens") or usage.get("cache_read_tokens") or 0)
-                cache_write = int(usage.get("cache_write_tokens") or details.get("cache_write_tokens") or 0)
-            cost = 0.0
-            if self.input_price_per_mtok is not None:
-                billable_input = max(0, input_tokens - cache_read)
-                cost += billable_input * self.input_price_per_mtok / 1_000_000
-            if self.output_price_per_mtok is not None:
-                cost += output_tokens * self.output_price_per_mtok / 1_000_000
-            if self.cache_read_price_per_mtok is not None:
-                cost += cache_read * self.cache_read_price_per_mtok / 1_000_000
-            if self.cache_write_price_per_mtok is not None:
-                cost += cache_write * self.cache_write_price_per_mtok / 1_000_000
+                cache_read = details.get("cached_tokens", usage.get("cache_read_tokens"))
+                cache_write = usage.get("cache_write_tokens", details.get("cache_write_tokens"))
+                # Missing critical counters are unknown, never zero.
+                if input_tokens is None or output_tokens is None:
+                    known = False
+            cost = None
+            if known:
+                input_i = int(input_tokens)
+                output_i = int(output_tokens)
+                cache_read_i = int(cache_read or 0)
+                cache_write_i = int(cache_write or 0)
+                if self.input_price_per_mtok is not None:
+                    discounted = cache_read_i if self.cache_read_price_per_mtok is not None else 0
+                    cost = (cost or 0.0) + max(0, input_i - discounted) * self.input_price_per_mtok / 1_000_000
+                if self.output_price_per_mtok is not None:
+                    cost = (cost or 0.0) + output_i * self.output_price_per_mtok / 1_000_000
+                if self.cache_read_price_per_mtok is not None:
+                    cost = (cost or 0.0) + cache_read_i * self.cache_read_price_per_mtok / 1_000_000
+                if self.cache_write_price_per_mtok is not None:
+                    cost = (cost or 0.0) + cache_write_i * self.cache_write_price_per_mtok / 1_000_000
+            reserved = next((r for r in self._rows() if r.get("call_id") == call_id
+                             and r.get("status") == "reserved"), {})
+            provider_usage = usage.get("opencode") if isinstance(usage, dict) else None
+            if known and isinstance(provider_usage, dict):
+                list_cost = provider_usage.get("list_cost")
+                if isinstance(list_cost, (int, float)) and list_cost >= 0:
+                    cost = max(cost or 0.0, float(list_cost))
             row = {
-                "status": status,
+                "status": "completed" if known else ("unknown" if status == "completed" else status),
                 "call_id": call_id,
-                "api_input_tokens": input_tokens,
-                "api_output_tokens": output_tokens,
-                "api_cache_read_tokens": cache_read,
-                "api_cache_write_tokens": cache_write,
+                "api_input_tokens": int(input_tokens) if known else None,
+                "api_output_tokens": int(output_tokens) if known else None,
+                "api_cache_read_tokens": int(cache_read or 0) if known else None,
+                "api_cache_write_tokens": int(cache_write or 0) if known else None,
                 "api_usd": cost,
-                "usage_complete": status == "completed" and isinstance(usage, dict),
+                "usage_complete": known,
+                "token_complete": known,
+                "cost_complete": cost is not None,
+                "usage_source": usage.get("usage_source") if isinstance(usage, dict) else None,
+                "reserved_api_input_tokens": reserved.get("reserved_api_input_tokens"),
+                "reserved_api_output_tokens": reserved.get("reserved_api_output_tokens"),
+                "reserved_api_usd": reserved.get("reserved_api_usd"),
                 "model": model,
                 "provider": getattr(self, "provider", "configured_endpoint"),
                 "cash_charge_usd": None,
                 "cost_basis": "Go catalog estimate; subscription allowance/cash not inferred" if getattr(self, "provider", None) == "opencode_go" else "configured_token_prices",
                 "provider_usage": usage.get("opencode") if isinstance(usage, dict) else None,
+                "response_id": usage.get("response_id") if isinstance(usage, dict) else None,
             }
             if error:
                 row["error"] = str(error)[:500]
@@ -207,8 +260,50 @@ class ApiBudget:
             return row
 
     def unresolved(self):
-        rows = self._rows()
-        return [row for row in rows if row.get("status") in ("reserved", "unknown")]
+        settled = self._settled_by_call()
+        reservations = {r["call_id"]: r for r in self._rows()
+                        if r.get("status") == "reserved"}
+        return ([r for cid, r in reservations.items() if cid not in settled]
+                + [r for r in settled.values() if r.get("status") == "unknown"])
+
+    def acknowledge_unknown(self, call_id, *, reason, authorization):
+        """Accept unknown usage explicitly; estimates consume budget, not actuals.
+
+        The original unknown row remains immutable. A reservation estimate is
+        not an upper bound and is never represented as provider consumption.
+        """
+        if not reason or not authorization:
+            raise BaselineError(Codes.INVALID_CONFIG, "Unknown disposition needs reason and authorization")
+        with self._lock:
+            current = self._settled_by_call().get(call_id)
+            if current and current.get("disposition") == "accept_unknown_estimate":
+                return current
+            if not current or current.get("status") != "unknown":
+                raise BaselineError(Codes.INVALID_CONFIG, "Only a recorded unknown call can be acknowledged")
+            reserved = next((r for r in self._rows() if r.get("call_id") == call_id
+                             and r.get("status") == "reserved"), None)
+            if reserved is None:
+                raise BaselineError(Codes.INVALID_CONFIG, "Unknown call has no reservation evidence")
+            return self.ledger.append(
+                "agent_api", status="reconciled", call_id=call_id,
+                disposition="accept_unknown_estimate", source="explicit_user_authorization",
+                reason=reason, authorization=authorization,
+                budget_input_tokens=reserved["reserved_api_input_tokens"],
+                budget_output_tokens=reserved["reserved_api_output_tokens"],
+                budget_cost_usd=reserved["reserved_api_usd"],
+                api_input_tokens=None, api_output_tokens=None, api_usd=None,
+                actual_provider_usage=False, estimate_is_upper_bound=False,
+                token_complete=False, cost_complete=False,
+            )
+
+    def reconcile(self, call_id, *, disposition, evidence, source):
+        """Append-only reconciliation; never rewrites the original row."""
+        with self._lock:
+            row = self.ledger.append(
+                "agent_api", status="reconciled", call_id=call_id,
+                disposition=disposition, evidence=evidence, source=source,
+                reconciled_unknown=True)
+            return row
 
 
 class BudgetedLLMClient:

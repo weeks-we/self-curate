@@ -732,3 +732,160 @@ Added branch-specific model/LR/epoch configs, frozen nested Random materializati
 实际证据：独立新目录runs/exp003-full-review-xv4rl_3m/results.json统一47/47，未覆盖旧统一日志；后续修改相关专项重新运行：matrix-review-5waxli1s、exp003-audit-oyxiit4u、native-subpools-vm_yxdnc均exit0；fast tokenizer Mistral/EOS/准入拒绝exit0（显式synthetic）；evalplus-native-review-kxt6bu4b exit0；e_known_defects exit0（symlink权限分支仍只覆盖hardlink）；独立NICE完整入口llama-nice-control-frihqpso exit0。上述都是本轮CPU/mock，不是真实研究结果。
 
 本地未生成正式100k池或加载三家目标tokenizer/权重；FSDP2/vLLM/grader/NVML、云资源和共享锁文件系统必须执行端验收，历史unknown现场错误不追认已修。
+
+## 2026-12-11 Framework LoRA smoke F01-F11
+
+Implemented unified bundle/site/preflight schema and role fields, strict LoRA
+algorithm/orchestration split, Qwen3 causal-LM target resolution, tiny HF+PEFT
+init/store/train/save/reload, parent-adapter forwarding, initial-dev/initial-
+program separation, real NICE production provider, scoring-Adam import/export,
+old-IF single-tokenizer engineering admission, zero-weight missing skill
+handling, and refresh adapter state. Local tiny tests pass; full real Qwen/
+vLLM/SignalService/harness/LoRA three-round composition and first matching Adam
+remain server assets.
+
+## 2026-12-11 Framework LoRA final P1 fixes
+
+Canonical composite ModelRef handling, profile-scoped smoke gate, private base
+snapshots, complete scoring receipt/manifest with tamper checks, canonical NICE
+reference, and persisted initial-program/initial-dev state were implemented.
+Local tiny PEFT/NICE/scoring/harness checks pass. A same-run LoRA +
+SignalService + real NICE + three-round/five-attempt composition still is not
+completed; it is not replaced by segmented passes.
+
+
+## 2026-12-12 Skill-conditioned framework protocol implementation
+
+Implemented `framework_skill_protocol`, per-round policy/initial-program state,
+skill-conditioned NICE with M=1/M=4, per-family tiny Qwen3/Llama/Mistral sites,
+the 10% quota/dev-selection production adapter, six-run per-family execution and
+round-level fault recovery. Local tiny checks cover composition, faults, six-run,
+deterministic quota/dev/history/context, M/cache identity, real IF label envelope,
+three-family tiny LoRA/full update/save/load and context estimates. Real
+three-model tokenizer/template/EOS/tool parser, real weights, first scoring Adam,
+vLLM/FSDP2/GPU/NVML, official graders and real IF pool reconstruction remain
+server work; they are not replaced by tiny results.
+
+
+## 2026-12-12 Framework stage layer
+
+Implemented stage registry/task cards, artifact registry with paginated bound
+cursors, per-role/per-round structured history, NICE-before-Leval publication,
+stage tools (skill/pool/length/operator/preflight/node/batch/NICE/distribution/
+representative/round-best/exposure/task changes), and stage cards in the real
+Smol requests. Local tiny composition and a production behavior check pass;
+real three-family tokenizer/checker/NICE assets and GPU runs remain server work.
+
+
+## 2026-12-12 External API proxy audit
+
+Real DeepSeek-compatible API role calls were exercised through the existing
+harness (probe HTTP 200 with a real tool call). Live failures exposed and fixed
+stage-system/task-card mismatches, tool schema/return-shape bugs, round_best
+and history scope, and partial-flow diagnostics. The workflow did not complete
+3x5 because the provisional 200k input cap was exceeded; paid calls stopped.
+CPU tests and the Qwen3 LoRA composition still pass. Real target weights,
+tokenizers, checkers, GPU/NICE and final benchmarks remain server work.
+
+
+## 2026-12-12 API budget and usage accounting
+
+Audited 181 role sessions: 998 model steps with usage, 1,244 tool calls, 197
+steps without usage (unknown). Input 8,636,390 is per-step cumulative prompt
+tokens (median 7,626, max 26,328), not a provider invoice. Added a shared
+persistent ApiBudget (reserve before send, settle usage after, unknown blocks,
+restart-safe) and CPU boundary checks.
+
+
+## 2026-12-12 Lopt feedback repair
+
+Added NICE count/denominator fields, metric_score_profile, ProblemTracker,
+schema-field rejection and the expanded Lopt revision card. CPU stage and Qwen3
+LoRA composition checks pass. A fresh 60-call/150k-input/12k-output live run
+stopped before HTTP on an unresolved unknown usage receipt; no complete live
+feedback loop is claimed.
+
+
+## 2026-12-12 API budget adapter offline repair
+
+Fixed Smol usage extraction for SDK 1.26.0, null/complete accounting, full
+payload reservation, blocked_budget propagation and ProblemTracker/schema
+guards. Local Smol+HTTP integration and core budget tests pass; no new paid
+calls. Old unknown ledger rows remain unknown and block spending.
+
+
+## 2026-12-12 Verified closeout (offline)
+
+Completed Smol 1.26 usage extraction, full-payload budget reservation, unknown
+null accounting, idempotent settlement/reconciliation, blocked budget
+propagation, ProblemTracker quota-before-replay, Leval stage completion and
+stable observation indices. Local Smol real-HTTP tool-loop and Qwen3 LoRA
+composition checks pass. No new paid API call; old unknown ledger remains
+blocked. Complete two-inner/synthetic-outer chain and >8-observation dedicated
+test remain open.
+
+
+## 2026-12-12 Local closeout additions
+
+Added and executed >8 Leval observation citation test, after_training stage in
+the V3 composition, and best/consumed manifest verification. Local Smol HTTP
+tool-loop and budget tests pass. No live call; unknown ledger call is documented
+for user reconciliation.
+
+
+## 2026-12-12 Independent offline closeout
+
+Added explicit append-only acknowledgment of unknown API usage: actual values stay null, reservation estimates consume budget and are not claimed as upper bounds or invoices. Applied only to the user-authorized historical call. After-training reports now bind review identity, reuse completed reports, and propagate failures even in test profiles. Independent local Smol tool-loop, observation-index, budget and tiny three-round composition checks passed; no paid API/GPU call was made. Full evidence and remaining live-fixture limitations: runs/INDEPENDENT_CLOSEOUT_20261212_ZH.md.
+
+
+## 2026-12-13 Multi-sample external proxy follow-up
+
+Added a strictly synthetic external-proxy-only one-round/two-attempt interaction profile; formal V3 remains three rounds/five attempts. Proxy test selects three records per candidate. Live calls exposed unresolved policy artifact references: now publish actual references before work generation, use record.stats lengths and MetricView skills, align operator enum values, restrict stage tools, skip final unused revision and disallow external-proxy revision fallback. Shared budget reached 148906 input tokens under the original 150000 cap; paid calls stopped before the full loop completed. Sticky per-agent budget refusal rechecked with real Smol/local HTTP: exit0, runs/multi-sample-closure-20261212-160053-47da7/smol-http.log. Earlier full tiny composition passed before these later interface changes; do not treat it as acceptance of every latest change. Detailed actual limitations: runs/multi-sample-closure-20261212-160053-47da7/REPORT_ZH.md. No Git operations.
+
+
+## 2026-12-13 Multi-sample interface closure
+
+User approved shared limits300k input/30k output/60HTTP. Existing run/ledger resumed; actual live calls exposed missing Leval refs, generic tool descriptions, a serialized ModelRef mismatch, and report metadata appended after hashing. These were repaired without weakening identity/hash checks. Local production-entry one-round/two-candidate/three-record synthetic chain now passes, including trace, revision, best, train and after-training; saved report hashes revalidated. Paid calls stopped at cumulative287705 input/14966 output/43 accounted calls (includes acknowledged estimates); live end-to-end remains unverified after final fixes. Evidence: runs/MULTI_SAMPLE_CLOSED_LOOP_REPORT_ZH.md.
+
+
+## 2026-12-13 Live continuation and final offline fixes
+
+Continued under user-approved450k input/30k output/60HTTP in original ledger/run. Real Leval exposed missing refs/descriptions, incorrect guessed skill mapping, wrong-kind artifact acceptance, and typed final_answer parsing. Fixed those interfaces; complete same-production-entry local three-record/two-candidate synthetic loop and typed-final Smol HTTP tests pass. Real API loop still incomplete; accounted calls57/input413897 leave only3 calls under cap. No silent cap increase. See runs/LIVE_CLOSURE_450K_REVIEW_ZH.md for failures, fixes, knownness and evidence.
+
+
+## 2026-12-13 Batch audit and history-publication recovery
+
+Adopted offline independent-case batch checks that retain failures and continue other cases; runs/run_framework_batch_checks.py self-test proves a failed child does not skip the next case. Five offline checks passed in runs/batch-audit-20261212-163532-20e909/results.json. Found report-published/history-not-published recovery gap: cached after-training reports now repair history through idempotent event_key, reject changed event content and verify report body hash. Fault injection passed in runs/report-history-fault.log (no repeated model call/event; tamper rejected); full local multi-sample chain rerun passed in runs/minimal-offline-closure5.log. No new API calls/GPU/Git operations in this batch. Real-API closure remains separately unverified.
+
+
+## 2026-12-13 Additional CNY5 autonomous API repair authorization
+
+User authorized continuing fixes and real proxy calls until closure or additional CNY5 exhausted. Original ledger/run retained. Accounting policy uses USD0.50 incremental ceiling (10 CNY/USD safety conversion, not market quotation), absolute configured ceiling0.53745635; authorization receipt under runs/live-api-framework-audit. Cache input without configured discount is now charged at full configured input rate; provider opencode.list_cost is a lower bound for recorded estimated cost when available. Real cash charges remain unknown. Local check_api_budget passed in runs/cny5-budget-check.log. Live continuation in progress; no closure claim yet.
+
+
+## 2026-12-13 Real API minimal framework closure accepted
+
+Latest confirmation `runs\live-api-framework-audit\20261212-173716-50e7bb44-confirmation` completed production V3/Smol external-role loop:10 synthetic records,1outer/2inner,3records per candidate,verified historical best training manifest and bound after-training evidence tools/report. Fresh process exit0; completed resume exit0 with identical state/ledger SHA and zero new API calls. Strict reference/source/order audit passed. Additional326 HTTP calls during repairs+confirmation,provider catalog USD0.27990106,cash charge unknown; 5CNY budget not exhausted (conservative10CNY/USD policy). Six-case local batch and four targeted checks passed; compileall passed with workspace pycache. Real weights/tokenizers/GPU/NICE/training remain unexecuted. Full report:runs\framework-live-closeout-20261213-014631-52a4868e/REPORT_ZH.md. No Git operations.
+Leval reviews the current NICE subset without a round-best comparison. Trace reports name the node, score group, retention or exclusion, and supported count. Individual paths support examples only.
+
+The 3-by-5 live proxy exposed tool investigation budgets and replay entries shared across rounds. Evidence toolbox problem tracking now binds role and stage to run, round, attempt, batch, and model whenever that scope is present. A local check verified independent budgets across attempts and rounds.
+
+## 2026-12-13 Stage context and dev_summary_v5
+
+Audited 114 saved proxy requests. Offline replay and synthetic 3,333-ID/200-task review check passed (runs/test_ctx13.py). Local HTTP batch runs/batch-audit-20261213-062747-919e32 includes a two-attempt synthetic closure. No new paid run or real tokenizer measurement.
+
+## 2026-12-13 上下文预检和超限处理
+
+每次阶段组装看角色输出目录 events.jsonl 中的 context_pack。每次 HTTP 前（含工具返回后）按 request_id 对照子目录 events.jsonl 和 context/*.jsonl、各尝试的 context-exec.jsonl、context-search.jsonl。先查 initial_total、total_tokens、context_limit、output_reserve、margin_tokens、trimmed、exact。相同 call_id 的多行是同一请求的逐次试装，不能按行计费。dispatch 表示开始调用，response 表示已收到响应，transport_error 时不能推断服务端未执行，blocked_before_http 表示没有发送。估算值与 provider_input_tokens 分开汇报。
+
+保留任务、硬约束、当前程序、最新结果、核心评测和证据索引。空间不足时优先移除通用说明、节点预览、旧轮内历史细节、可重新查询的旧明细，必要时移除已完整结束的较早只读工具交互。历史与证据原件独立保存。核心信息仍放不下时保留失败记录，检查窗口、模板及工具返回大小，不允许截断训练数据或降低配额。
+
+本地合成 HTTP 压力检查 runs/ctx-http-c022b29f，离线回归 runs/batch-audit-20261213-063442-ec37f9 六项通过。
+
+## 2026-12-13 IF 框架标签和外层 batch
+
+framework_if_pool 按旧 IF 发布的 ID、内容 SHA 和原生技能重建 29,960 条记录，压缩映射不包含问答或历史长度。具体长度按模型重算。框架 LoRA 1 卡与 Full 4/8 卡均为 global 32，micro 1，累积分别 32/8/4，筛选配额独立。普通实验一配置保持原值。CPU 核验标签索引及 training_spec，真实数据重建和多卡执行待现场验收。
+
+## 2026-12-13 独立框架手册和全参卡数
+
+exp003_six_run plan --full-gpus 4 或 8 固定单个全参作业的 world size 和 global 32。双四卡用各自独立的计划、目录、GPU 和服务。已有计划不得覆盖。CPU 测试覆盖 9 个模型与拓扑组合及错配拒绝，新实验一当前源码的 102 分支 mock 矩阵验证通过。并行吞吐及现场服务仍待 GPU 验证。

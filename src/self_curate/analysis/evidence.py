@@ -454,6 +454,142 @@ def analyze_nice(*, flow, influence_scores, task_directions, excluded_ids,
     return report
 
 
+
+
+
+
+def nice_validity_fields(report):
+    """Explicit NICE counts/denominators; no M-as-total ambiguity."""
+    task_ids = list(report.get("task_ids") or ())
+    sample_scores = report.get("sample_scores") or {}
+    skill_to_task = {str(skill): list(ids) for skill, ids in
+                     (report.get("skill_to_task") or {}).items()}
+    m = int(report.get("rollouts_per_task") or report.get("denominator") or 0)
+    unique_tasks = len(set(task_ids))
+    expected = unique_tasks * m
+    actual = report.get("actual_total_rollouts")
+    actual = int(actual) if actual is not None else None
+    return {
+        "evaluation_role": "nice_target",
+        "task_manifest_ref": report.get("task_manifest_ref") or report.get("task_ids"),
+        "skill_to_task": skill_to_task,
+        "skill_mapping_status": "available" if skill_to_task else "unavailable",
+        "unique_task_count": unique_tasks,
+        "skill_membership_task_count": len(task_ids),
+        "rollouts_per_task": m,
+        "expected_total_rollouts": expected,
+        "actual_total_rollouts": actual,
+        "normalization_divisor_per_task": report.get("denominator"),
+        "reward_count": report.get("reward_count"),
+        "zero_reward_count": report.get("zero_reward_count"),
+        "valid_direction_count": report.get("valid_direction_count"),
+        "missing_samples": report.get("missing_samples") or [],
+        "comparable": report.get("comparable"),
+        "reason": report.get("reason"),
+        "model_ref": report.get("scoring_model_ref"),
+        "batch_id": report.get("batch_id"),
+        "protocol": report.get("aggregation"),
+        "checks": report.get("checks") or [],
+        "field_guide": {
+            "rollouts_per_task": "M; not the total number of rollouts",
+            "expected_total_rollouts": "unique_task_count * M",
+            "actual_total_rollouts": "actual completed rollouts",
+            "normalization_divisor_per_task": "fixed denominator inside each target",
+        },
+    }
+
+
+def nice_distribution(report, *, skills=None, bins=None):
+    """Versioned text-only NICE distribution and subset_lower_tail_v1 objective.
+
+    Sample input is the report's per-sample max (the frozen single-sample score
+    source); per-skill sections reuse that same value and are explanatory, not a
+    second ranking rule.  Incomparable reports return objective=None.
+    """
+    import math
+    scores = report.get("sample_scores") or {}
+    memberships = report.get("memberships") or {}
+    rows = []
+    for sample_id, item in scores.items():
+        value = item.get("max") if isinstance(item, dict) else item
+        if value is None:
+            continue
+        value = float(value)
+        if not math.isfinite(value):
+            raise ValueError("NICE distribution rejects NaN/Inf score: " + str(sample_id))
+        rows.append({"sample_id": sample_id, "score": value,
+                     "memberships": list(memberships.get(sample_id) or ())})
+    if report.get("comparable") is False or report.get("batch_surrogate") is None:
+        return {"schema": "nice-distribution-v1", "comparable": False,
+                "reason": report.get("reason") or "INCOMPARABLE",
+                "objective": None, "rows": rows,
+                "objective_id": "subset_lower_tail_v1", "approved": False}
+    if not rows:
+        return {"schema": "nice-distribution-v1", "comparable": False,
+                "reason": "NO_SAMPLE_SCORES", "objective": None, "rows": [],
+                "objective_id": "subset_lower_tail_v1", "approved": False}
+    values = sorted(row["score"] for row in rows)
+
+    def quantile(sorted_values, q):
+        if not sorted_values:
+            return None
+        position = (len(sorted_values) - 1) * q
+        lower = int(math.floor(position))
+        upper = int(math.ceil(position))
+        if lower == upper:
+            return sorted_values[lower]
+        return sorted_values[lower] + (sorted_values[upper] - sorted_values[lower]) * (position - lower)
+
+    n = len(values)
+    mean = math.fsum(values) / n
+    variance = math.fsum((value - mean) ** 2 for value in values) / n
+    tail_count = max(1, int(math.ceil(n * 0.25)))
+    lower_tail = math.fsum(values[:tail_count]) / tail_count
+    objective = 0.5 * mean + 0.5 * lower_tail
+    edges = bins or [round(-1 + 0.1 * index, 10) for index in range(21)]
+    counts = [0] * (len(edges) - 1)
+    for value in values:
+        clamped = max(edges[0], min(edges[-1], value))
+        index = min(len(counts) - 1,
+                    max(0, int(math.floor((clamped - edges[0]) / 0.1))))
+        counts[index] += 1
+    per_skill = {}
+    for skill in (skills or ()):
+        subset = [row["score"] for row in rows if skill in row["memberships"]]
+        if not subset:
+            per_skill[skill] = {"n": 0, "comparable": False,
+                                "reason": "MISSING_SKILL_SAMPLES"}
+            continue
+        subset.sort()
+        per_skill[skill] = {
+            "n": len(subset), "mean": math.fsum(subset) / len(subset),
+            "median": quantile(subset, 0.5),
+            "lower_tail": math.fsum(subset[:max(1, int(math.ceil(len(subset) * .25)))]) /
+            max(1, int(math.ceil(len(subset) * .25))),
+            "comparable": True,
+        }
+    return {
+        "schema": "nice-distribution-v1", "comparable": True,
+        "objective_id": "subset_lower_tail_v1", "approved": False,
+        "ranking_used": False,
+        "ranking_objective": "skill_conditioned_macro_v1",
+        "objective": objective,
+        "formula": "0.5*mean + 0.5*lowest_quartile_mean",
+        "n": n, "mean": mean, "median": quantile(values, 0.5),
+        "q25": quantile(values, 0.25), "q75": quantile(values, 0.75),
+        "iqr": quantile(values, 0.75) - quantile(values, 0.25),
+        "std": math.sqrt(variance), "std_ddof": 0,
+        "lower_tail_count": tail_count, "lower_tail_mean": lower_tail,
+        "negative_share": sum(1 for value in values if value < 0) / n,
+        "bins": {"edges": edges, "counts": counts, "width": 0.1,
+                 "range": [edges[0], edges[-1]], "boundary": "left_closed_right_open"},
+        "per_skill": per_skill,
+        "rows": sorted(rows, key=lambda row: (row["score"], row["sample_id"])),
+        "sample_score_source": "report_sample_max",
+        "score_range": [min(values), max(values)],
+    }
+
+
 def analyze_sft(*, flow, before_report, after_report, training_exposure):
     if before_report is None or after_report is None:
         raise ValueError("SFT analysis requires an independent before and after report")
@@ -488,14 +624,33 @@ class EvidenceToolbox:
         "leval": ("evaluation_summary", "skill_changes", "task_changes", "output_failures",
                   "training_exposure", "sample_path", "node_summary", "group_compare",
                   "history_evidence"),
-        "lopt": ("program_context", "coverage_stats", "evidence_summary", "dry_run_program"),
+        "lopt": ("program_context", "coverage_stats", "evidence_summary",
+                 "dry_run_program", "skill_report", "pool_summary",
+                 "length_distribution", "operator_catalog", "metric_coverage",
+                 "round_best", "round_history", "metric_score_profile"),
     }
+    STAGE_NAMES = {
+        "lopt": ("skill_report", "pool_summary", "length_distribution",
+                 "operator_catalog", "metric_coverage", "round_best",
+                 "round_history", "metric_score_profile", "nice_distribution", "nice_sample_scores"),
+        "lexec": ("preflight_summary", "batch_verification", "node_summary",
+                  "exclusion_reasons", "node_samples", "sample_path",
+                  "diagnose_shortfall", "request_recompute"),
+        "leval": ("metric_score_profile", "nice_validity", "nice_distribution", "nice_sample_scores",
+                  "representative_samples", "round_best", "round_history",
+                  "training_exposure", "task_changes", "output_failures",
+                  "skill_report", "node_summary", "exclusion_reasons",
+                  "node_samples", "sample_path"),
+    }
+    for _role, _names in STAGE_NAMES.items():
+        NAMES[_role] = tuple(dict.fromkeys(NAMES[_role] + _names))
 
     def __init__(self, *, flow, view, batch, dev_report=None, before_report=None,
                  training_exposure=None, supplemental_service=None, supplement_budget=8,
                  output=None, max_calls_per_role=64, dry_run_context=None,
                  dry_run_objective=None, dry_run_budget=3, max_result_chars=12000,
-                 replay_calls=None):
+                 replay_calls=None, artifacts=None, stage_history=None,
+                 stage_data=None, problem_tracker=None):
         self.flow, self.view, self.batch = flow, view, batch
         self.query = SampleFlowQuery(flow)
         self.devs = dev_report
@@ -517,14 +672,333 @@ class EvidenceToolbox:
         self.dry_run_calls = 0
         self.runtime = None
         self.max_result_chars = int(max_result_chars)
+        self.artifacts = artifacts
+        self.stage_history = stage_history
+        self.stage_data = dict(stage_data or {})
+        self.problem_tracker = problem_tracker
         self._replay = {}
         for record in replay_calls or ():
             key = (record.get("role"), record.get("tool"),
                    json.dumps(record.get("request") or {}, sort_keys=True, ensure_ascii=False))
             self._replay[key] = record.get("observation")
 
+    def _problem_stage(self):
+        scope = self.stage_data.get("scope") or {}
+        stage = str(scope.get("stage") or "unknown")
+        identity = {key: scope[key] for key in ("run", "round", "attempt", "batch_id", "model_hash")
+                    if key in scope}
+        return f"{stage}:{digest(identity)}" if identity else stage
+
     def names(self, role):
         return self.NAMES.get(role, ())
+
+    def _page(self, *, ref, rows, offset=0, limit=20, query=None, role, cursor=None):
+        import base64
+        rows = list(rows)
+        query = dict(query or {})
+        if cursor not in (None, ""):
+            try:
+                raw = base64.urlsafe_b64decode(str(cursor) + "=" * (-len(str(cursor)) % 4))
+                decoded = json.loads(raw)
+            except Exception as exc:
+                raise ValueError("Invalid cursor encoding") from exc
+            if (decoded.get("ref") != ref or decoded.get("query") != query
+                    or int(decoded.get("total", -1)) != len(rows)):
+                raise ValueError("Cursor is bound to another reference/query")
+            offset = int(decoded["offset"])
+        else:
+            offset = max(0, int(offset))
+        limit = max(1, min(50, int(limit)))
+        next_token = None
+        if offset + limit < len(rows):
+            next_token = base64.urlsafe_b64encode(json.dumps(
+                {"offset": offset + limit, "ref": ref, "query": query,
+                 "total": len(rows)}, sort_keys=True,
+                separators=(",", ":")).encode()).decode().rstrip("=")
+        body = {
+            "schema": "framework-artifact-page-v1", "status": "ok",
+            "artifact_ref": ref, "total": len(rows), "offset": offset,
+            "rows": rows[offset:offset + limit],
+            "has_more": offset + limit < len(rows),
+            "next_cursor": next_token,
+            "query": dict(query or {}), "scope": self.stage_data.get("scope"),
+            "result_hash": digest(rows[offset:offset + limit]),
+        }
+        return body
+
+    def _artifact_value(self, ref, *, role, check_scope=False, expected_kinds=None):
+        if self.artifacts is None or not ref:
+            return None
+        entry = self.artifacts.entry(ref, role=role)
+        if expected_kinds is not None and entry.get("kind") not in expected_kinds:
+            raise ValueError("Artifact kind %s is invalid here; expected %s" %
+                             (entry.get("kind"), sorted(expected_kinds)))
+        if check_scope:
+            expected = self.stage_data.get("scope") or {}
+            for key in ("model_hash", "batch_id"):
+                left = (entry.get("scope") or {}).get(key)
+                right = expected.get(key)
+                if left is not None and right is not None and left != right:
+                    raise ValueError("Artifact scope %s differs from current stage" % key)
+        return self.artifacts.load(ref, role=role)
+
+    def _stage_tool(self, role, name, request):
+        request = dict(request or {})
+        data = self.stage_data
+        try:
+            if name == "skill_report":
+                value = self._artifact_value(request.get("report_ref"), role=role,
+                                             expected_kinds={"skill_report", "ability_dev"})
+                value = value if value is not None else data.get("skill_report") or {}
+                if isinstance(value, dict) and "tasks" in value:
+                    value = {k: value[k] for k in ("counts", "skill_counts", "denominator",
+                             "per_skill", "overall", "report_hash", "model_hash") if k in value}
+                skills = request.get("skill_ids")
+                if skills and isinstance(value, dict):
+                    value = {**value, "per_skill": {
+                        skill: (value.get("per_skill") or value.get("skill_counts") or {}).get(skill)
+                        for skill in skills}}
+                return {"status": "ok", "rows": [value], "total": 1,
+                        "has_more": False, "next_cursor": None}
+            if name == "pool_summary":
+                value = self._artifact_value(request.get("pool_ref"), role=role)
+                value = value if value is not None else data.get("pool_summary") or {}
+                return {"status": "ok", "rows": [value], "total": 1,
+                        "has_more": False, "next_cursor": None}
+            if name == "length_distribution":
+                value = self._artifact_value(request.get("pool_ref"), role=role)
+                value = value if value is not None else data.get("length_distribution") or {}
+                return {"status": "ok", "rows": [value], "total": 1,
+                        "has_more": False, "next_cursor": None}
+            if name == "operator_catalog":
+                value = data.get("operator_catalog") or {}
+                names = request.get("operator_names") or sorted(value)
+                rows = [{"operator": key, **(value.get(key) or {})}
+                        for key in names if key in value]
+                return self._page(ref={"kind": "operator_catalog"}, rows=rows,
+                                  cursor=request.get("cursor"),
+                                  limit=request.get("limit", 20), role=role)
+            if name == "metric_coverage":
+                value = self._artifact_value(request.get("snapshot_ref"), role=role)
+                if value is None:
+                    value = data.get("metric_coverage")
+                if value is None:
+                    value = self.query.metric_coverage(
+                        data_id=request.get("data_id"),
+                        node_id=request.get("node_id"),
+                        offset=request.get("offset", 0) or 0,
+                        limit=request.get("limit", 3) or 3)
+                    value["offset"] = int(request.get("offset") or 0)
+                    value["has_more"] = value["offset"] + len(value["cells"]) < value["total"]
+                return {"status": "ok", "rows": [value], "total": 1,
+                        "has_more": False, "next_cursor": None}
+            if name == "preflight_summary":
+                flow = self._artifact_value(request.get("program_ref"), role=role)
+                checks = self.query.verify(view=self.view, batch=self.batch)
+                return {"status": "ok", "rows": [{
+                    "program_ref": request.get("program_ref"),
+                    "context_ref": request.get("context_ref"),
+                    "checks": checks,
+                    "executable": bool(checks.get("valid"))}],
+                    "total": 1, "has_more": False, "next_cursor": None}
+            if name == "batch_verification":
+                checks = self.query.verify(view=self.view, batch=self.batch)
+                return {"status": "ok", "rows": [{
+                    "batch_ref": request.get("batch_ref"),
+                    "context_ref": request.get("context_ref"),
+                    "quota": len(getattr(self.batch, "training_order", ())),
+                    "order_verified": checks["valid"],
+                    "checks": checks}],
+                    "total": 1, "has_more": False, "next_cursor": None}
+            if name in ("node_summary", "exclusion_reasons", "node_samples"):
+                node_id = request.get("node_id")
+                if name == "node_summary":
+                    node = self.query.node(node_id, offset=0, limit=1)
+                    rows = [{k: node[k] for k in ("node_id", "operator", "counts", "params")}]
+                elif name == "exclusion_reasons":
+                    rows = [{reason: {"count": group["count"], "examples": group["examples"][:2]}
+                             for reason, group in self.query.exclusions(node_id).items()}]
+                else:
+                    rows = self.query.nodes[node_id]["output_records"]
+                return self._page(ref={"kind": "flow", "flow_id": self.flow["flow_id"]},
+                                  rows=rows, cursor=request.get("cursor"),
+                                  query={"tool": name, "node_id": node_id, "role": role},
+                                  limit=request.get("limit", 20), role=role)
+            if name == "sample_path":
+                data_id = request.get("data_id")
+                if not isinstance(data_id, str) or not data_id:
+                    return {"status": "error", "error_code": "MISSING_DATA_ID",
+                            "retryable": False,
+                            "message": "sample_path requires a non-empty data_id"}
+                value = self.query.sample_path(data_id)
+                if not value.get("path"):
+                    return {"status": "error", "error_code": "UNKNOWN_DATA_ID",
+                            "retryable": False,
+                            "message": "data_id is not present in this flow",
+                            "context": {"data_id": data_id}}
+                return {"status": "ok", "data_id": data_id,
+                        "path": value["path"], "final": value["final"],
+                        "total": len(value["path"]), "has_more": False,
+                        "next_cursor": None, "flow_id": self.flow["flow_id"]}
+            if name == "nice_validity":
+                nice = self._artifact_value(request.get("nice_ref"), role=role,
+                                            check_scope=True, expected_kinds={"nice_raw"})
+                nice = nice if nice is not None else data.get("nice") or {}
+                return {"status": "ok", "rows": [nice_validity_fields(nice)],
+                        "total": 1, "has_more": False, "next_cursor": None}
+            if name == "metric_score_profile":
+                nice = self._artifact_value(request.get("nice_ref"), role=role,
+                                            check_scope=True, expected_kinds={"nice_raw"})
+                nice = nice if nice is not None else data.get("nice") or {}
+                scores = nice.get("sample_scores") or {}
+                members = nice.get("memberships") or data.get("skill_by_sample") or {}
+                best = data.get("round_best") or {}
+                best_scores = (best.get("distribution") or {}).get("per_skill") or {}
+                out = {}
+                for skill in (request.get("skill_ids") or
+                              sorted({s for labels in members.values() for s in labels})):
+                    vals = []
+                    for sample_id, labels in members.items():
+                        if skill not in labels:
+                            continue
+                        row = scores.get(sample_id)
+                        value = row.get("max") if isinstance(row, dict) else row
+                        if value is not None:
+                            vals.append(float(value))
+                    vals.sort()
+                    if vals:
+                        def q(p):
+                            pos = (len(vals) - 1) * p
+                            lo, hi = int(pos), min(len(vals) - 1, int(pos) + 1)
+                            return vals[lo] if lo == hi else vals[lo] + (vals[hi] - vals[lo]) * (pos - lo)
+                        stats = {"count": len(vals), "comparable_count": len(vals),
+                                 "mean": sum(vals) / len(vals), "median": q(.5),
+                                 "p25": q(.25), "lower_tail": sum(vals[:max(1, (len(vals) + 3) // 4)]) /
+                                 max(1, (len(vals) + 3) // 4),
+                                 "negative_share": sum(v < 0 for v in vals) / len(vals)}
+                    else:
+                        stats = {"count": 0, "comparable_count": 0,
+                                 "reason": "MISSING_COVERAGE_OR_ALL_ZERO"}
+                    if skill in best_scores:
+                        stats["vs_round_best"] = stats.get("mean",
+                                                         0) - float(best_scores[skill].get("mean", 0))
+                    out[skill] = stats
+                return {"status": "ok", "rows": [out], "total": 1,
+                        "has_more": False, "next_cursor": None,
+                        "field_guide": {"count": "selected evaluated samples",
+                                        "comparable_count": "finite comparable samples",
+                                        "lower_tail": "mean of lowest quartile",
+                                        "negative_share": "fraction < 0",
+                                        "vs_round_best": "current minus best comparable"}}
+            if name == "nice_distribution":
+                nice = self._artifact_value(request.get("nice_ref"), role=role,
+                                            check_scope=True, expected_kinds={"nice_raw"})
+                nice = nice if nice is not None else data.get("nice") or {}
+                distribution = nice.get("distribution")
+                if distribution is None and nice.get("sample_scores"):
+                    distribution = nice_distribution(nice)
+                return {"status": "ok", "rows": [distribution or {}],
+                        "total": 1, "has_more": False, "next_cursor": None}
+            if name == "nice_sample_scores":
+                nice = self._artifact_value(request.get("nice_ref"), role=role,
+                                            check_scope=True, expected_kinds={"nice_raw"})
+                nice = nice if nice is not None else data.get("nice") or {}
+                scores = nice.get("sample_scores") or {}
+                rows = [{"sample_id": key,
+                         "score": (value.get("max") if isinstance(value, dict)
+                                   else value)}
+                        for key, value in scores.items()]
+                if request.get("skill"):
+                    rows = [row for row in rows if request["skill"] in
+                            (nice.get("memberships") or {}).get(row["sample_id"], ())]
+                rows.sort(key=lambda row: (row["score"], row["sample_id"]),
+                          reverse=request.get("order", "desc") == "desc")
+                return self._page(ref={"kind": "nice_sample_scores"}, rows=rows,
+                                  cursor=request.get("cursor"),
+                                  query={"order": request.get("order", "desc"),
+                                         "skill": request.get("skill")},
+                                  limit=request.get("limit", 20), role=role)
+            if name == "representative_samples":
+                nice = self._artifact_value(request.get("nice_ref"), role=role,
+                                            check_scope=True, expected_kinds={"nice_raw"})
+                nice = nice if nice is not None else data.get("nice") or {}
+                scores = nice.get("sample_scores") or {}
+                rows = sorted(({"sample_id": key,
+                                "score": (value.get("max") if isinstance(value, dict)
+                                          else value)}
+                               for key, value in scores.items()),
+                              key=lambda row: (row["score"], row["sample_id"]))
+                strategy = request.get("strategy", "low_tail")
+                if strategy == "high_tail":
+                    rows = list(reversed(rows))
+                elif strategy == "median":
+                    middle = len(rows) // 2
+                    rows = rows[middle:middle + 1]
+                page = self._page(
+                    ref={"kind": "representative_samples"}, rows=rows,
+                    cursor=request.get("cursor"),
+                    query={"strategy": strategy, "skill": request.get("skill")},
+                    limit=request.get("limit", 5), role=role)
+                page.update({"strategy": strategy, "deterministic": True})
+                return page
+            if name == "round_best":
+                value = self._artifact_value(request.get("round_ref"), role=role)
+                value = value if value is not None else data.get("round_best")
+                if not value:
+                    return {"status": "ok", "rows": [], "best": None,
+                            "reason": "NO_EVALUATED_BEST_FOR_ROUND",
+                            "has_more": False, "next_cursor": None}
+                if isinstance(value, dict) and "training_order" in value:
+                    value = dict(value)
+                    value["training_count"] = len(value.pop("training_order"))
+                return {"status": "ok", "rows": [value], "best": value,
+                        "total": 1, "has_more": False, "next_cursor": None}
+            if name == "round_history":
+                if self.stage_history is None:
+                    return {"status": "error", "error_code": "MISSING_HISTORY",
+                            "retryable": False, "message": "No stage history store"}
+                requested_role = request.get("role") or role
+                current_round = int(data.get("scope", {}).get("round", 1))
+                if requested_role != role:
+                    return {"status": "error", "error_code": "ROLE_SCOPE_DENIED",
+                            "retryable": False,
+                            "message": "round_history is bound to the calling role"}
+                if request.get("round") not in (None, current_round):
+                    return {"status": "error", "error_code": "ROUND_SCOPE_DENIED",
+                            "retryable": False,
+                            "message": "round_history is bound to the current round"}
+                value = self.stage_history.read(
+                    role=requested_role,
+                    round=current_round,
+                    stages=request.get("stage_filter"),
+                    offset=request.get("cursor") or 0,
+                    limit=request.get("limit", 20))
+                return value
+            if name == "training_exposure":
+                value = self._artifact_value(request.get("training_ref"), role=role,
+                                             expected_kinds={"training_exposure"})
+                value = value if value is not None else data.get("training_exposure") or {}
+                if not value:
+                    return {"status": "not_applicable",
+                            "reason": "outer_training_not_started",
+                            "selected_batch_id": self.batch.batch_id,
+                            "rows": [], "total": 0, "has_more": False,
+                            "next_cursor": None}
+                return {"status": "ok", "rows": [value], "total": 1,
+                        "has_more": False, "next_cursor": None}
+            if name in ("task_changes", "output_failures"):
+                value = data.get(name) or {}
+                rows = value.get("rows") if isinstance(value, dict) else value
+                return self._page(ref={"kind": name}, rows=rows or [],
+                                  cursor=request.get("cursor"),
+                                  limit=request.get("limit", 20), role=role)
+        except PermissionError as exc:
+            return {"status": "error", "error_code": "REF_NOT_ALLOWED",
+                    "retryable": False, "message": str(exc)}
+        except (KeyError, ValueError, FileNotFoundError) as exc:
+            return {"status": "error", "error_code": "BAD_ARTIFACT_OR_CURSOR",
+                    "retryable": False, "message": str(exc)}
+        raise ValueError("Unhandled stage tool: " + name)
 
     def _call(self, role, name, request):
         request = request or {}
@@ -532,10 +1006,35 @@ class EvidenceToolbox:
             raise ValueError("Tool is not allowed for this role")
         if not isinstance(request, dict):
             raise ValueError("Tool request must be object")
+        from self_curate.agents.stage_artifacts import described_tools
+        schema = described_tools().get(name)
+        if schema:
+            unknown = sorted(set(request) - set(schema))
+            if unknown:
+                return {"status": "error", "error_code": "INVALID_TOOL_FIELD",
+                        "retryable": False,
+                        "message": "Unsupported field(s): " + ", ".join(unknown),
+                        "context": {"allowed": sorted(schema)}}
         if len(json.dumps(request, ensure_ascii=False)) > 8192:
             raise ValueError("Tool request exceeds bounded size")
         if sum(1 for call in self.calls if call["role"] == role) >= self.max_calls_per_role:
             raise ValueError("Role tool-call budget exhausted")
+        if self.problem_tracker is not None:
+            stage = self._problem_stage()
+            decision = self.problem_tracker.before(
+                role=role, stage=stage, tool=name, request=request)
+            if decision["status"] == "replayed":
+                self.calls.append({"role": role, "tool": name, "request": request,
+                                   "observation": decision["result"],
+                                   "replayed": True,
+                                   "problem_id": decision["problem_id"]})
+                return decision["result"]
+            if decision["status"] in ("exhausted", "blocked_budget"):
+                return {"status": "error",
+                        "error_code": decision["status"].upper(),
+                        "retryable": False,
+                        "message": decision.get("reason", "investigation exhausted"),
+                        "context": {"problem_id": decision.get("problem_id")}}
         replay_key = (role, name, json.dumps(request or {}, sort_keys=True, ensure_ascii=False))
         if replay_key in self._replay:
             result = self._replay[replay_key]
@@ -544,23 +1043,19 @@ class EvidenceToolbox:
             return result
         if name == "flow_summary":
             result = self.query.summary()
+            result["final_count"] = len(result.pop("final_order"))
         elif name == "node_summary":
-            result = self.query.node(request.get("node_id"), offset=request.get("offset", 0),
-                                     limit=request.get("limit", 32))
+            result = self._stage_tool(role, name, request)
         elif name == "exclusion_reasons":
-            result = self.query.exclusions(request.get("node_id"))
+            result = self._stage_tool(role, name, request)
         elif name == "sample_path":
-            result = self.query.sample_path(request.get("data_id"))
+            result = self._stage_tool(role, name, request)
         elif name == "node_samples":
-            result = self.query.node_samples(request.get("node_id"), offset=request.get("offset", 0),
-                                             limit=request.get("limit", 16))
+            result = self._stage_tool(role, name, request)
         elif name == "group_stats" or name == "group_compare":
             result = self.query.group_stats(request.get("field"), request.get("node_id"))
         elif name == "metric_coverage":
-            result = self.query.metric_coverage(data_id=request.get("data_id"),
-                                                node_id=request.get("node_id"),
-                                                offset=request.get("offset", 0),
-                                                limit=request.get("limit", 64))
+            result = self._stage_tool(role, name, request)
         elif name == "verify_flow":
             result = self.query.verify(view=self.view, batch=self.batch)
         elif name == "diagnose_shortfall":
@@ -574,12 +1069,11 @@ class EvidenceToolbox:
         elif name == "skill_changes":
             result = self.leval.evaluate_change()["observation"]
         elif name == "task_changes":
-            rows = (self.devs or {}).get("tasks") or []
-            result = {"rows": rows[:int(request.get("limit", 32))]}
+            result = self._stage_tool(role, name, request)
         elif name == "output_failures":
-            result = self.leval.evaluate_output_failures()["observation"]
+            result = self._stage_tool(role, name, request)
         elif name == "training_exposure":
-            result = {"exposure": self.training_exposure}
+            result = self._stage_tool(role, name, request)
         elif name == "history_evidence":
             result = {"calls": self.calls[-20:]}
         elif name == "program_context":
@@ -588,7 +1082,21 @@ class EvidenceToolbox:
         elif name == "coverage_stats":
             result = self.query.group_stats("skills")
         elif name == "evidence_summary":
-            result = {"observations": self.leval.investigate()["observations"]}
+            report = self.stage_data.get("evidence_report")
+            if report is not None:
+                ref = self.stage_data.get("evidence_report_ref")
+                supplied = request.get("report_ref")
+                if set(request) - {"report_ref"}:
+                    raise ValueError("evidence_summary accepts only optional report_ref")
+                if supplied is not None and (not ref or supplied not in (ref, ref["artifact_id"])):
+                    raise ValueError("Evidence summary names another report")
+                result = {"report_hash": report["report_hash"], "flow_id": report["flow_id"],
+                          "batch_id": report["batch_id"], "observations": report["observations"],
+                          "hypotheses": report["hypotheses"], "unresolved": report["unresolved"],
+                          "citation_index": [{"id": f"q{i}", "tool": q["tool"], "conclusion": q["conclusion"]}
+                                             for i, q in enumerate(report.get("questions") or [])]}
+            else:
+                result = {"observations": self.leval.investigate()["observations"]}
         elif name == "dry_run_program":
             if self.dry_run_calls >= self.dry_run_budget:
                 result = {"status": "blocked", "reason": "dry-run budget exhausted"}
@@ -596,7 +1104,10 @@ class EvidenceToolbox:
                 result = {"status": "blocked", "reason": "dry-run context/objective missing"}
             else:
                 from self_curate.contracts.program import parse_program
-                raw = request.get("program")
+                raw = request.get("complete_program", request.get("program"))
+                if raw is None:
+                    return {"status": "error", "error_code": "MISSING_PROGRAM",
+                            "retryable": False, "message": "Supply complete_program as a ProgramSpec object"}
                 program = parse_program(raw) if isinstance(raw, dict) else raw
                 self.dry_run_calls += 1
                 value = dry_run_program(
@@ -609,24 +1120,40 @@ class EvidenceToolbox:
                 if value.get("status") == "feasible":
                     flow = value["flow"]
                     if self.output:
-                        publish_flow(Path(self.output) / "dry-run" / f"call-{self.dry_run_calls}",
-                                     flow)
+                        publish_flow(Path(self.output) / "dry-run" /
+                                     f"call-{self.dry_run_calls}-{program.recipe_hash[:12]}",
+                                     flow, resume=True)
                     result = {"status": "feasible", "dry_run": True,
                               "flow_id": flow["flow_id"], "batch_id": flow["batch_id"],
                               "program_hash": program.recipe_hash}
                 else:
                     result = value
+        elif name in self.STAGE_NAMES.get(role, ()):
+            result = self._stage_tool(role, name, request)
         else:
             raise ValueError("Unhandled tool")
         text = json.dumps(result, ensure_ascii=False, allow_nan=False)
         self.full_results.append(result)
         truncated = False
-        if len(text) > self.max_result_chars:
+        if (name in self.STAGE_NAMES.get(role, ())
+                and len(text) > self.max_result_chars):
+            result = {"status": "error", "error_code": "RESULT_TOO_LARGE",
+                      "retryable": True,
+                      "message": "Reduce limit or continue with next_cursor; "
+                                 "string truncation is not allowed",
+                      "context": {"chars": len(text),
+                                  "max_result_chars": self.max_result_chars}}
+            text = json.dumps(result, ensure_ascii=False)
+        elif len(text) > self.max_result_chars:
             truncated = True
             result = {"truncated": True, "chars": len(text),
                       "preview": text[: self.max_result_chars]}
         if len(text) > 65536:
             raise ValueError("Tool result exceeds bounded response size")
+        if self.problem_tracker is not None:
+            stage = self._problem_stage()
+            self.problem_tracker.record(role=role, stage=stage, tool=name,
+                                        request=request, result=result)
         self.calls.append({"role": role, "tool": name, "request": request,
                            "observation": result, "truncated": truncated})
         return result
@@ -642,17 +1169,21 @@ class EvidenceToolbox:
     def tools_by_role(self):
         """Build harness-managed smolagents tools; no shell/Python/file tools."""
         from self_curate.agents.smol_client import bind_role_tool
+        from self_curate.agents.stage_artifacts import described_tools
 
+        schemas = described_tools()
         result = {}
         for role, names in self.NAMES.items():
-            result[role] = [
-                bind_role_tool(
-                    name,
-                    "Deterministic EXP002 evidence query: " + name,
-                    (lambda request, role=role, name=name: self.call(role, name, request)),
-                )
-                for name in names
-            ]
+            tools = []
+            for name in names:
+                schema = schemas.get(name)
+                description = ("Deterministic stage evidence tool " + name +
+                               ". Input is a JSON object with exactly these fields: " +
+                               json.dumps(schema or {"request": "object"}))
+                tools.append(bind_role_tool(
+                    name, description,
+                    (lambda request, role=role, name=name: self.call(role, name, request))))
+            result[role] = tools
         return result
 
     def tool_definitions(self):

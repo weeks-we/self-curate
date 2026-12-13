@@ -56,10 +56,15 @@ def check_external_result(request, result):
             and {c.name for c in result.constraints} == set(constraints),
             "External verification coverage is incomplete",
         )
+        terms = []
+        for skill in weights:
+            if values[skill] is None:
+                require(weights[skill] == 0,
+                        "Missing score for a positively weighted skill")
+                continue
+            terms.append(weights[skill] * values[skill])
         require(
-            _equal_number(
-                result.total_value, _sum(weights[s] * values[s] for s in weights)
-            ),
+            _equal_number(result.total_value, _sum(terms)),
             "Imported total disagrees with fixed aggregation",
             ErrorCode.ARTIFACT_MISMATCH,
         )

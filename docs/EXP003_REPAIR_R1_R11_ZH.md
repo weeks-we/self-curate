@@ -80,3 +80,106 @@ python -m self_curate.experiments.ordinary smoke ^
 最新回归：`runs/final-r22.log` 41/41，`runs/verify-r17.log` 20/20
 （`baseline-short-verification-20261211-151307`），`runs/smoke-r16-cpudeps.log` 50 checks，
 `runs/lora-framework7.log`，`runs/engineering-smoke-nice-r18.log`，`runs/server-r20.log`。
+
+## 2026-12-11 框架 LoRA 小测 F01-F11 本地修复
+
+| 项 | 实际交付 | 证据/边界 |
+|---|---|---|
+| F01 schema/site/preflight | `exp003_bundle` 与 `site_builder` 共用 required；role_endpoint/role_model_id/model_family/role_identity_check、NICE scoring_assets、训练运行字段、model_key 与 metadata 分离；preflight 支持包名/module:function，不再把合法包名当文件 | `runs/framework-handoff-audit-new3.log`、`runs/next-configs-r23.log`；真实 endpoint 探针仍需服务器提供 |
+| F02 LoRA 配置/模块/store | `LoRASettings.from_dict` 严格分离算法/编排字段；Qwen3 CausalLM `model.layers` 目标；`initialize_adapter`/`PeftModelStore` 支持 CausalLM；adapter sidecar/config 一致；base fingerprint 与 ModelRef 分开；private no-symlink snapshot helper | `runs/peft-store5.log`：tiny HF+PEFT init/store/train/save/reload，base 不变，错误 target/hash 拒绝 |
+| F03 跨轮 adapter | `training_spec` 转发 parent_adapter；`ordinary_model` 从父 adapter 加载；v3 `_as_model_ref/_sync_current` 保留 parameterization/adapter_hash/weights_hash；store register 仅对支持的 store 调用 | `runs/peft-store5.log`、`runs/v3-r18.log`；真实 M0→M3 服务切换未服务器验收 |
+| F04 初始 dev/程序 | `ServerPolicy` 用 `initial_generated` 独立状态；initial work 带 development_result/预算/算子；`run_initial_dev` 入口生成 ability report；不把 bootstrap program 冒充 Lopt 产物 | `runs/server-r23.log` 初程序路径；真实 ability generator 仍资产 |
+| F05 NICE 生产 provider | `NICEProductionProvider` 只消费精确 batch/order，20×20 rollout 缓存、真实 autograd 梯度、只读 asset、usage、skill 解释；主分 nice_batch | `runs/nice-production3.log`：400 rollouts、2 samples、order 精确、optimizer_step=false |
+| F06 scoring Adam | `export_scoring_asset/load_scoring_asset`、`import-scoring-asset` CLI、显式 parameter_order/step/base-adapter identity；preflight 输出 `ADAM_SOURCE_DECISION_REQUIRED` | `runs/framework-handoff-audit-new3.log`；真实首轮 LoRA Adam 仍缺 |
+| F07 IF 数据 | `subpool` old Tulu 可用 `--source-repo/--source-revision/--allow-single-tokenizer`；能力任务保留 skills/constraints；IF generator 必须返回 answers+当前 usage | `runs/subpool-r16.log` |
+| F08 技能缺覆盖 | NICE 主分只由 `nice_batch` 决定；零权重缺技能为 None，不阻断；正权重缺技能拒绝；`ValidationResult`/`check_external_result` 允许零权重解释缺失 | `runs/nice-provider7.log` |
+| F09 refresh | `RefreshAdapter` 支持 per-round service_factory、当前 records 合并、last_refreshed；不把未刷新样本排除 | 代码 + `runs/v3-r18.log`；真实 SignalService 组合未服务器验收 |
+| F10/F11 | 现有 harness/阶段恢复/成本/服务契约保留；framework smoke receipt 可选，不再被旧八卡 receipt 永久卡住 | `runs/server-r23.log`、`runs/final-r26.log` |
+
+最新回归：`runs/final-r26.log` 41/41，`runs/verify-r18.log` 20/20
+（`baseline-short-verification-20261211-182444`），`runs/smoke-r17-cpudeps.log` 50 checks，
+`runs/peft-store5.log`，`runs/lora-framework9.log`，`runs/nice-production3.log`，
+`runs/engineering-smoke-nice-r21.log`，`runs/server-r23.log`。
+
+F01 正向契约：`runs/bundle-contract3.log` 同一次 make→preflight→site_missing 全部为空，
+role endpoint/model/family/identity、LoRA、IF 模块、scoring assets 均贯通；
+生成器/consumer 缺项与 approved/synthetic/ADAM 阻断见 `runs/framework-handoff-audit-new3.log`。
+
+## 2026-12-11 Framework LoRA final review P1-A..G
+
+| 项 | 修复 | 证据 |
+|---|---|---|
+| P1-A smoke gate | `ServerBackend(execution_profile=...)`：普通 full 只能正式 server smoke；framework receipt 仅 `framework_lora_smoke`，校验 profile/world1/LoRA/model | 代码检查；server harness 回归 |
+| P1-B canonical ModelRef | `canonical_model_hash` 统一解析；NICE/IF dev 用派生 model_hash；`_as_model_ref/_sync_current` 不再回填旧 adapter，LoRA 缺 adapter 拒绝 | `runs/framework-ds-followup-new.log`、`runs/nice-production5.log` |
+| P1-C base/snapshot | site builder 用已校验 base fingerprint；HF symlink 源经 private no-symlink snapshot；init-adapter 同样接入 | `runs/peft-store6.log` |
+| P1-D scoring asset | export 独立 receipt JSON + manifest identity；load 校验 receipt/state SHA、order/coords/step/expected model/adapter；篡改拒绝；export→load→NICE 正向 | `runs/scoring-asset6.log` |
+| P1-E NICE provider | 生产 provider 接精确 batch/order、400 rollout 缓存、真实 autograd、canonical reference | `runs/nice-production5.log` |
+| P1-F 初始/报告持久化 | initial-program 文件持久化、server policy 从文件恢复；initial-dev 文件复用且绑定模型；resume 后不再无条件 M0 dev | `runs/server-r24.log`、`runs/final-r29.log` |
+| P1-G 同 run 组合 | 现有同 run 组合仍是 full tiny + fake HTTP + fake NICE；LoRA+SignalService+真实NICE 同 run 未完成，单列未完成 | 不得称为完整组合通过 |
+
+最新：`final-r29` 42/42，`peft-store6`，`scoring-asset6`，`nice-production5`，
+`engineering-smoke-nice-r22`，`server-r24`，`framework-ds-followup-new`。
+
+## 2026-12-11 收口补充
+
+`training/artifacts.materialize_private_snapshot` 已改为逐文件 resolve 授权根校验、流式 copy/hash、`.staging` 可恢复发布、完整 `SNAPSHOT_COMPLETE.json`；`runs/private-snapshot1.log` 覆盖 HF snapshots→blobs、复制中断恢复；本机 symlink 创建权限不可用，root-escape symlink 分支标记未执行。最终回归 `runs/final-r29.log` 42/42。
+
+P1-G 仍未完成：同一生产装配的 tiny LoRA + 真实 SignalService/FocusedRefreshService + Smol harness + 真实 NICE+Adam + 三轮五次 + 故障恢复尚未作为同一 run 跑通；当前 `engineering-smoke` 仍是 full tiny/fake NICE，不能据此宣称完成。
+
+## 2026-12-11 P1-G same production assembly
+
+`runs/check_framework_composition.py` 使用 `exp003_bundle.make` → `build_bundle` 正常 V3 入口，
+tiny Qwen3 CausalLM + 真实 PEFT LoRA + Smol fake-HTTP + 真实 SignalService/FocusedRefreshService
++ NICE autograd + read-only Adam + V3 三轮五次。结果：`runs/framework-composition26.log`
+exit0；15 attempts、3 outer LoRA rounds、6 unique training IDs；round2/3 各加载上一 adapter；
+base fingerprint 不变；best/order 与 manifest 对齐；initial program/dev 持久化。
+
+故障分支（训练中断、after-dev 失败、commit 失败、两轮后新进程）尚未在同一组合中完成，
+不能声称 P1-G 全部闭合。`final-r36` 42/42 只是普通回归。
+
+## 2026-12-11 Two profiles
+
+Added `configs/ordinary/exp003_framework_full_smoke.json` and full-parameter tiny site mode.
+Same production V3 entry now passes tiny LoRA and tiny full runs:
+`runs/framework-composition27.log` and `runs/framework-full-composition6.log`
+(15 attempts, 3 rounds, 6 unique IDs each). Fault injection script exists but did not pass;
+it is not claimed as complete. Real three-family/full GPU/vLLM/Adam assets remain external.
+
+## 2026-12-12 ?-run ???
+
+- `exp003_six_run plan` ?? qwen3_4b/llama8b/mistral7b ? lora/full ????? --models/--profiles?`runs/next-configs-r25.log`?
+- LoRA ???? `runs/check_framework_faults.py` ?? accept/commit/two-round ???`runs/framework-faults-lora8.log`???? optimizer ??????
+- Full ???????`runs/framework-faults-full1.log` exit -1073741819?????
+- ?????`runs/framework-composition27.log`?lora??`runs/framework-full-composition6.log`?full??
+- `final-r36` 42/42 ???
+
+## 2026-12-12 ??????
+
+- ?-run ?????`runs/check_six_run_execute.py` exit 0?`runs/six-run2.log`?6 entries ?? complete???????? `already_complete` ???
+- ? family tiny?`runs/check_three_family.py` exit 0?`runs/three-family1.log`?Qwen3/Llama/Mistral ? LoRA/full ???????/???base ???
+- LoRA ?????`runs/check_framework_faults.py` exit 0?`runs/framework-faults-lora11.log`?????? checkpoint ???accept?commit????????
+- Full ??????????????/???`runs/framework-faults-full7.log` ????????????
+- ? profile ?????`runs/framework-composition27.log`?`runs/framework-full-composition6.log`?
+
+## 2026-12-12 ????????
+
+- LoRA/full ?????`runs/framework-composition28.log`?`runs/framework-full-composition7.log`?? 15/3/6?
+- LoRA/full ????????? checkpoint ???after-dev/accept?commit????????`runs/framework-faults-lora14.log`?`runs/framework-faults-full11.log`?? exit0?
+- ?-run ?????`runs/six-run3.log` exit0?6 entries ???????? already_complete?????????? tiny Qwen ?????????????
+- ? family tiny ???`runs/three-family1.log` exit0??? tokenizer/template/EOS/tool parser ????
+- M=2/M=20 ???`runs/framework-nice-r20.log`?
+- ?????`runs/final-r36.log` 42/42?
+
+
+## 2026-12-12 ??????????
+
+- ??/??/???/history/????`runs/skill-protocol-check.log`?exit0?
+- M=1/M=4 NICE???? macro????/??????????`runs/nice-m-check.log`?exit0?
+- ? profile ?????Qwen3 tiny??`runs/fw-skill-lora-qwen.log`?`runs/fw-skill-full-qwen.log`?
+- ???? + ?? initial program ???Qwen3??`runs/fw-skill-faults-lora-qwen.log`?`runs/fw-skill-faults-full-qwen.log`?
+- ? run ? family x ? profile?`runs/six-run-skill-protocol.log`?6 ????????????
+- ?? IF ?? envelope?`runs/if-labels-check.log`?29960 ??ID/question/content ???publication SHA ???style=0?
+- ? family tiny LoRA/full ??/??/??/??/Adam/base ???`runs/three-family2.log`?
+- ????????`runs/context-budget.log`????? tokenizer ?????
+- ????????`runs/prepare-check.log`?10% ??/20 ? dev/M=4 bundle?
+- ? 15/3/6 ? M=2/M=20 ?????????

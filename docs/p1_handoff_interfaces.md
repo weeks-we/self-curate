@@ -91,3 +91,19 @@ expected 参数来自系统受控配置和系统已保存的清单；--expected-
 M3 消费缺分数请求并回填新快照；M5 仅补最终批次缺失梯度；M6 引用精确 cache_key/target_version 形成有效报告。
 P2 搜索维护历史最佳 prepared.workflow.batch 和报告，M8 使用同一 training_order/training_data_hash；P1 不做这些执行步骤。
 backend=mock 的 fixture 仅验证工程语义。真实向量、模型、任务环境、接受/拒绝和恢复必须由后续后端验收。
+
+
+## 2026-12-12 Framework skill-conditioned handoff
+
+The framework V3 server bundle adds `protocol=skill_conditioned_v1`,
+`history_protocol=structured_round_v1`, `nice_rollouts` (LoRA 1 / full 4),
+`dev_per_skill=20`, `quota` (N/K/quotas/identity) and `context_limits`.
+`round_budgets` must equal the frozen 10% quota; production must not use
+`[2,2,2]`. `prepare_selection`/`prepare_to_directory` remain the only selection
+prepare path; the skill-conditioned layer consumes their exact BatchManifest.
+Per-round Lopt policy and initial program are persisted in
+`round-protocol-state.json`; current-round structured history is in
+`round-history.json`. NICE reports carry `aggregation`, per-skill denominators
+and `cache_identity`; a missing/all-zero skill or out-of-policy sample is a
+hard failure, not a zero value. Real tokenizers, weights and first scoring Adam
+are execution-site assets, not inferred by P1.

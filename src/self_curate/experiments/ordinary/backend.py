@@ -74,7 +74,11 @@ def training_spec(job, config, initial, output):
             'model_path':initial['base_path'],'loader':initial['loader'],'seed':config['seed'],
             'data':job['data'],'data_sha256':job['data_sha256'],
             'output':str((Path(output)/'training').resolve()),
-            'gpu_uuids':config['hardware']['gpu_uuids'],'base_identity':initial['identity']}
+            'gpu_uuids':config['hardware']['gpu_uuids'],'base_identity':initial['identity'],
+            'parameterization':training_config(config['training']).get('parameterization','full'),
+            'parent_adapter':initial.get('adapter'),
+            'parent_adapter_hash':initial.get('adapter_hash'),
+            'parent_model_ref':initial.get('model_ref')}
 
 
 def match_training_checkpoint(spec):
@@ -120,8 +124,9 @@ def match_training_checkpoint(spec):
 
 class ServerBackend:
     kind='real'
-    def __init__(self,bindings):
+    def __init__(self,bindings,*,execution_profile="ordinary_full"):
         self.bindings=read(bindings) if not isinstance(bindings,dict) else bindings
+        self.execution_profile=execution_profile
         self.processes=[];self.serving=None;self.logs=[]
         self.grader_images=self.bindings.get('grader_images',{})
         bcb_image=self.grader_images.get('bigcodebench')
@@ -131,16 +136,37 @@ class ServerBackend:
         seal=verify_seal(self.bindings['storage'],self.bindings.get('asset_seal_file'))
         if seal['seal_hash']!=self.bindings['asset_seal_hash']:
             raise ValueError('Different shared asset seal')
-        if not self.bindings.get('server_smoke_passed'):
-            raise ValueError('Real eight-GPU FSDP/vLLM/official-grader smoke receipt required')
-        receipt=Path(self.bindings['server_smoke_receipt'])
-        if sha(receipt)!=self.bindings['server_smoke_sha256']:
-            raise ValueError('Server smoke receipt checksum mismatch')
-        if read(receipt).get('passed') is not True:
-            raise ValueError('Server smoke did not pass')
+        framework_smoke = (execution_profile == 'framework_lora_smoke'
+                           and bool(self.bindings.get('framework_smoke_passed')))
+        if execution_profile == 'framework_lora_smoke':
+            if not framework_smoke:
+                raise ValueError('Framework LoRA profile needs a framework smoke receipt')
+        elif not self.bindings.get('server_smoke_passed'):
+            raise ValueError('Ordinary/full execution requires the formal server smoke receipt; '
+                             'framework receipt cannot authorize full/FSDP runs')
+        receipt_key = ('framework_smoke_receipt' if framework_smoke
+                       else 'server_smoke_receipt')
+        hash_key = ('framework_smoke_sha256' if framework_smoke
+                    else 'server_smoke_sha256')
+        receipt=Path(self.bindings[receipt_key])
+        if sha(receipt)!=self.bindings[hash_key]:
+            raise ValueError('Smoke receipt checksum mismatch')
         proof=read(receipt)
-        if proof.get('asset_seal_hash')!=seal['seal_hash'] or proof.get('grader_image')!=self.bindings['grader_image']:
-            raise ValueError('Server smoke used different assets or grader image')
+        if proof.get('passed') is not True:
+            raise ValueError('Smoke did not pass')
+        if proof.get('asset_seal_hash')!=seal['seal_hash']:
+            raise ValueError('Smoke used different assets')
+        if not framework_smoke and proof.get('grader_image')!=self.bindings['grader_image']:
+            raise ValueError('Server smoke used a different grader image')
+        if framework_smoke:
+            if proof.get('profile') != 'framework_lora_smoke':
+                raise ValueError('Framework smoke receipt has the wrong profile')
+            if int(proof.get('world_size', 0)) != 1:
+                raise ValueError('Framework smoke receipt must be single-GPU micro1')
+            if proof.get('parameterization') != 'lora':
+                raise ValueError('Framework smoke receipt must be LoRA-only')
+            if proof.get('model_identity') not in (None, self.bindings.get('framework_model_identity')):
+                raise ValueError('Framework smoke receipt belongs to another model')
     def initial(self,config):
         value=self.bindings['models'][config['model']]
         return {'identity':value['model_hash'],'base_path':value['path'],'loader':value['loader'],'adapter':None}

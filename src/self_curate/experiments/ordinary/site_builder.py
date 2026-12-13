@@ -33,6 +33,14 @@ def _module(spec):
     return __import__(spec, fromlist=["build_dev_evaluator"])
 
 
+def default_identity_check(model_ref, model_id):
+    """Local structural check; real sites must use an endpoint/weights probe."""
+    from self_curate.contracts import ModelRef
+    return (isinstance(model_ref, ModelRef) and model_ref.base_model_id
+            and isinstance(model_id, str) and bool(model_id.strip())
+            and (model_ref.parameterization != "lora" or model_ref.adapter_hash))
+
+
 def _identity_check(bundle):
     value = bundle.get("role_identity_check")
     if callable(value):
@@ -61,6 +69,18 @@ def missing(bundle):
                 "dev_evaluator_module", "refresh_module", "role_endpoint", "role_model_id",
                 "role_identity_check", "model_family")
     gaps = [name for name in required if bundle.get(name) in (None, "", [], {})]
+    if not bundle.get("test_profile") and isinstance(bundle.get("config"), dict):
+        config = bundle["config"]
+        if config.get("profile") in ("framework_full_smoke", "framework_lora_smoke"):
+            from self_curate.training.ordinary import validate_batch_geometry
+            training = config["training"]
+            world = training["world_size"]
+            ids = (config.get("hardware") or {}).get("gpu_uuids") or []
+            if len(ids) != world or len(set(ids)) != world or not all(ids):
+                gaps.append("hardware.gpu_uuids")
+            if (world not in ((1,) if bundle.get("parameterization") == "lora" else (4, 8))
+                    or validate_batch_geometry(training, world) != 32):
+                gaps.append("training.batch_geometry")
     for name in ("bindings", "model_path", "tokenizer", "pool", "config", "program"):
         value = bundle.get(name)
         if value and isinstance(value, str) and not Path(value).exists():
@@ -74,12 +94,15 @@ def missing(bundle):
     if endpoint and not str(endpoint).startswith(("http://", "https://")):
         gaps.append("role_endpoint:not_http")
     if bundle.get("model_family") and bundle["model_family"] not in (
-            "qwen3", "qwen3_5", "llama3", "mistral"):
+            "qwen3", "qwen3_5", "llama3", "mistral", "deepseek"):
         gaps.append("model_family:unsupported")
     if bundle.get("role_identity_check"):
         try:
             if not callable(_identity_check(bundle)):
                 gaps.append("role_identity_check:not_callable")
+            elif (not bundle.get("test_profile")
+                  and str(bundle["role_identity_check"]).endswith("default_identity_check")):
+                gaps.append("role_identity_check:requires_real_endpoint_probe")
         except Exception:
             gaps.append("role_identity_check:not_callable")
     if bundle.get("dev_evaluator_module") == "builtin_if":
@@ -102,7 +125,10 @@ def build_site(*, bundle, output):
         raise ValueError("Missing real-site fields: " + ", ".join(gaps))
     bindings = read(bundle["bindings"])
     config = read(bundle["config"]) if isinstance(bundle["config"], str) else dict(bundle["config"])
-    backend = ServerBackend(bindings)
+    backend = ServerBackend(
+        bindings, execution_profile=("framework_lora_smoke"
+                                     if bundle.get("parameterization") == "lora"
+                                     else "ordinary_full"))
     initial = backend.initial(config)
     from transformers import AutoTokenizer
     tokenizer = AutoTokenizer.from_pretrained(bundle["tokenizer"], local_files_only=True)
@@ -113,10 +139,25 @@ def build_site(*, bundle, output):
     tokenizer_identity = renderer(tokenizer).identity
     from self_curate.contracts import ModelRef
     parameterization = bundle.get("parameterization", "full")
+    weights_hash = initial["identity"]
+    if parameterization == "lora":
+        from self_curate.training.artifacts import (
+            checkpoint_fingerprint, materialize_private_snapshot,
+        )
+        source = Path(initial["base_path"])
+        if any(path.is_symlink() for path in source.rglob("*")):
+            private = Path(output) / "_assets" / "base"
+            allowed_root = (source.parent.parent
+                            if source.parent.name == "snapshots" else source.parent)
+            _, weights_hash = materialize_private_snapshot(
+                source, private, allowed_root=allowed_root)
+            initial["base_path"] = str(private)
+        else:
+            weights_hash = checkpoint_fingerprint(source)[0]
     model_ref = ModelRef(
         base_model_id=bundle.get("model_id", config["model"]),
         revision=bundle.get("revision", "server"),
-        weights_hash=initial["identity"], tokenizer=tokenizer_identity,
+        weights_hash=weights_hash, tokenizer=tokenizer_identity,
         parameterization=parameterization,
         adapter_hash=bundle.get("initial_adapter_hash"))
     if parameterization == "lora":
@@ -128,7 +169,7 @@ def build_site(*, bundle, output):
             initial_adapter=bundle["initial_adapter"],
             settings=LoRASettings.from_dict(bundle["lora"]),
             dtype=bundle.get("dtype", "bfloat16"), loader=initial["loader"],
-            base_fingerprint=initial["identity"])
+            base_fingerprint=weights_hash)
     else:
         paths = {initial["identity"]: initial["base_path"]}
         store = HFModelStore(paths, device=bundle.get("device", "cuda"),

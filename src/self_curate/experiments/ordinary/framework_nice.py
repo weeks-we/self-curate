@@ -1,11 +1,23 @@
-"""Framework-internal NICE estimator.
+"""Framework-internal NICE estimator for the skill-conditioned protocol.
 
 This is an estimator for the *already selected* BatchManifest, not a selector.
-It reuses the experiment-1 NICE math (20 task directions, 20 rollouts, SUM-NLL
-target divided by 20, MEAN-NLL candidate, named read-only Adam, CountSketch)
-without creating candidate pools, High/Low groups, warmup or optimizer steps.
-Targets are reward-weighted raw gradients; only candidate directions receive
-the named Adam transform.
+It keeps the experiment-1 NICE math (reward-weighted SUM-NLL target divided by
+a fixed per-task rollout count, MEAN-NLL candidate, named read-only Adam,
+CountSketch 8192/seed 42, cosine) and adds the protocol's per-skill aggregation.
+
+Two aggregation modes are explicit and versioned:
+
+* ``overall_max_v1`` - historical EXP001 semantics (sample max over all task
+  directions, mean over samples).  Kept for old runs only.
+* ``skill_conditioned_v1`` - for each sample and each frozen policy skill in
+  the intersection with its labels, take the max cosine over that skill's 20
+  task directions; average per skill over selected samples; then take the
+  equal-weight macro mean over the frozen skill set.  Missing coverage or an
+  all-zero skill is ``comparable=False``; it is never filled with zero.
+
+Rollout counts are protocol profile values: LoRA M=1 and full M=4.  M=2/M=20
+remain readable as historical engineering values, but the production profile
+mapping is explicit and the cache identity includes M.
 """
 from __future__ import annotations
 
@@ -15,6 +27,12 @@ import math
 from self_curate.contracts import digest
 from self_curate.contracts.types import require
 from self_curate.valuation.nice import count_sketch, score_matrix
+
+PROFILE_ROLLOUTS = {"lora": 1, "full": 4}
+HISTORICAL_ROLLOUTS = (2, 20)
+ALLOWED_ROLLOUTS = (1, 2, 4, 20)
+TASKS_PER_SKILL = 20
+AGGREGATIONS = ("overall_max_v1", "skill_conditioned_v1")
 
 
 class FrameworkNICEResourceError(RuntimeError):
@@ -42,15 +60,33 @@ class FrameworkNICEConfig:
     zero_target: str = "retain_zero_subtasks"
     sample_aggregation: str = "max"
     batch_reduction: str = "mean_of_sample_max"
-    version: str = "framework-nice-v1"
+    aggregation: str = "overall_max_v1"
+    main_skills: tuple = ()
+    version: str = "framework-nice-v2"
 
     def __post_init__(self):
-        require(self.tasks == 20 and self.rollouts_per_task == 20,
-                "Framework NICE must reuse the fixed 20-task/20-rollout protocol")
+        require(self.rollouts_per_task in ALLOWED_ROLLOUTS,
+                "Framework NICE rollout count must be M=1/2/4/20")
+        require(self.tasks >= TASKS_PER_SKILL and self.tasks % TASKS_PER_SKILL == 0,
+                "Framework NICE needs 20 task directions per skill")
         require(self.projection_dimension == 8192 and self.projection_seed == 42,
                 "Framework NICE projection identity differs from EXP001")
-        require(self.sample_aggregation == "max" and self.batch_reduction == "mean_of_sample_max",
-                "Framework NICE reductions are frozen")
+        require(self.sample_aggregation == "max",
+                "Framework NICE sample aggregation is frozen at max")
+        require(self.aggregation in AGGREGATIONS,
+                "Unknown framework NICE aggregation")
+        if self.aggregation == "skill_conditioned_v1":
+            require(self.main_skills and len(set(self.main_skills)) == len(self.main_skills),
+                    "Skill-conditioned NICE needs a unique frozen skill set")
+            require(self.batch_reduction == "skill_conditioned_macro_v1",
+                    "Skill-conditioned NICE must use the equal-weight macro reduction")
+            require(self.tasks == TASKS_PER_SKILL * len(self.main_skills),
+                    "Skill-conditioned NICE needs exactly 20 tasks per frozen skill")
+        else:
+            require(self.tasks == TASKS_PER_SKILL,
+                    "Overall-max NICE uses exactly 20 task directions")
+            require(self.batch_reduction == "mean_of_sample_max",
+                    "Overall-max NICE keeps mean_of_sample_max")
         require(abs(self.adam_epsilon - 1e-8) < 1e-15 and self.beta1 == 0.9
                 and self.beta2 == 0.999 and self.epsilon_inside_sqrt
                 and not self.bias_correction and not self.gradient_clipping,
@@ -71,6 +107,7 @@ class FrameworkNICETarget:
     task_id: str
     rollout_rewards: list
     generated_token_gradients: list
+    skill: str | None = None
 
 
 @dataclass
@@ -85,6 +122,7 @@ class FrameworkNICEAsset:
     receipt: dict | None = None
     synthetic: bool = False
     parameter_order: tuple = ()
+    adam_model_identity: str | None = None
 
 
 def _as_array(value, *, flatten=False):
@@ -181,10 +219,12 @@ def _validate_asset(asset, config):
             "Formal NICE requires a verified named-Adam receipt",
             missing=["adam_receipt"],
         )
-    state, coordinates = load_readonly_adam(
-        asset.receipt, asset.scoring_model_ref.get("weights_hash")
-        or asset.scoring_model_ref.get("model_hash"),
-    )
+    adam_identity = (asset.adam_model_identity
+                     or asset.scoring_model_ref.get("adam_model_identity"))
+    if not adam_identity:
+        raise FrameworkNICEInvalid(
+            "Adam receipt needs an explicit base/adapter model identity")
+    state, coordinates = load_readonly_adam(asset.receipt, adam_identity)
     if coordinates != asset.coordinates:
         raise FrameworkNICEInvalid("Adam named-coordinate identity changed")
     if asset.adam_identity != asset.receipt.get("identity"):
@@ -204,9 +244,10 @@ def _dimension(asset):
 
 
 def target_vector(targets, *, config, asset):
-    """Raw reward-weighted SUM-NLL per task, then divided by fixed M=20. No Adam."""
+    """Raw reward-weighted SUM-NLL per task, divided by the fixed M. No Adam."""
     import numpy as np
-    require(len(targets) == config.tasks, "Framework NICE needs exactly 20 task directions")
+    require(len(targets) == config.tasks,
+            "Framework NICE needs one task direction per configured task")
     ids = [t.task_id for t in targets]
     require(len(set(ids)) == len(ids), "Duplicate NICE task IDs")
     dimension = _dimension(asset)
@@ -216,7 +257,7 @@ def target_vector(targets, *, config, asset):
         grads = list(target.generated_token_gradients or [])
         require(len(rewards) == config.rollouts_per_task
                 and len(grads) == config.rollouts_per_task,
-                "Each target task needs exactly 20 reward/gradient rollouts")
+                "Each target task needs exactly M reward/gradient rollouts")
         require(all(isinstance(r, (int, float)) and math.isfinite(float(r)) for r in rewards),
                 "Reward must be finite")
         total = np.zeros(dimension, dtype=np.float64)
@@ -243,7 +284,79 @@ def candidate_vector(sample, *, config, asset):
                            asset.adam_state, config)
 
 
-def evaluate_actual_batch(*, batch_id: str, training_order, samples, targets, asset, config):
+def _skill_task_index(targets, main_skills):
+    """Map each frozen skill to its contiguous 20 configured task positions."""
+    index = {}
+    ordered = list(main_skills)
+    for position, target in enumerate(targets):
+        skill = target.skill
+        if skill is None:
+            skill = ordered[position // TASKS_PER_SKILL]
+        if skill not in ordered:
+            raise FrameworkNICEInvalid(
+                "NICE target skill is outside the frozen round skill set: " + str(skill))
+        index.setdefault(skill, []).append(position)
+    missing = [skill for skill in ordered if len(index.get(skill, ())) != TASKS_PER_SKILL]
+    if missing:
+        raise FrameworkNICEInvalid(
+            "Each frozen skill needs exactly 20 NICE task directions; bad=" + str(missing))
+    return index
+
+
+def _skill_conditioned(matrix, *, targets, samples, main_skills, skill_by_sample):
+    """Per-skill sample max, then equal-weight macro over the frozen skills."""
+    require(skill_by_sample is not None, "Skill-conditioned NICE needs sample->skill labels")
+    ordered = list(main_skills)
+    skill_tasks = _skill_task_index(targets, ordered)
+    per_skill = {skill: [] for skill in ordered}
+    memberships = {}
+    outside = []
+    all_zero = []
+    for row_index, sample in enumerate(samples):
+        labels = set(skill_by_sample.get(sample.sample_id, ()))
+        if not labels:
+            raise FrameworkNICEInvalid(
+                "Sample has no skill label and cannot enter a skill-conditioned batch: "
+                + sample.sample_id)
+        overlap = [skill for skill in ordered if skill in labels]
+        if not overlap:
+            outside.append(sample.sample_id)
+            continue
+        memberships[sample.sample_id] = list(overlap)
+        for skill in overlap:
+            positions = skill_tasks[skill]
+            values = [float(matrix[row_index][position]) for position in positions]
+            maximum = max(values)
+            if maximum != 0.0:
+                per_skill[skill].append(maximum)
+            else:
+                all_zero.append((sample.sample_id, skill))
+    if outside:
+        raise FrameworkNICEInvalid(
+            "Batch contains samples outside the frozen skill set: " + str(sorted(outside)))
+    missing = [skill for skill in ordered if not per_skill[skill]]
+    if missing:
+        return {
+            "comparable": False,
+            "reason": "MISSING_SKILL_COVERAGE_OR_ALL_ZERO",
+            "missing_skills": missing,
+            "skill_scores": {}, "batch_value": None,
+            "memberships": memberships, "zero_pairs": list(all_zero),
+            "skill_denominators": {skill: len(per_skill[skill]) for skill in ordered},
+        }
+    scores = {skill: math.fsum(per_skill[skill]) / len(per_skill[skill])
+              for skill in ordered}
+    macro = math.fsum(scores.values()) / len(ordered)
+    return {
+        "comparable": True, "skill_scores": scores, "batch_value": macro,
+        "memberships": memberships, "zero_pairs": list(all_zero),
+        "skill_denominators": {skill: len(per_skill[skill]) for skill in ordered},
+        "aggregation": "per_skill_mean_then_equal_macro_v1",
+    }
+
+
+def evaluate_actual_batch(*, batch_id: str, training_order, samples, targets, asset,
+                          config, skill_by_sample=None):
     require(training_order, "NICE cannot evaluate an empty batch")
     require(list(training_order) == [s.sample_id for s in samples],
             "NICE samples must preserve the exact BatchManifest training order")
@@ -261,46 +374,61 @@ def evaluate_actual_batch(*, batch_id: str, training_order, samples, targets, as
     sample_vectors = [candidate_vector(sample, config=config, asset=asset) for sample in samples]
     import numpy as np
     nonzero = [bool(np.any(v != 0.0)) for v in target_vectors]
-    comparable = any(nonzero)
-    if not comparable:
-        return {
-            "schema": "framework-nice-report-v1", "config_identity": config.identity(),
-            "batch_id": batch_id, "training_order": list(training_order),
-            "task_ids": [t.task_id for t in targets], "denominator": 20,
-            "sample_ids": [s.sample_id for s in samples], "sample_scores": {},
-            "batch_surrogate": None, "batch_reduction": config.batch_reduction,
-            "scoring_model_ref": asset.scoring_model_ref, "adam_identity": asset.adam_identity,
-            "coordinates": asset.coordinates, "zero_target": config.zero_target,
-            "comparable": False, "reason": "ALL_VALIDATION_DIRECTIONS_ZERO",
-            "optimizer_step_called": False, "weights_updated": False,
-            "real_reward_gain_verified": False, "unit": "dimensionless_proxy",
-        }
+    base = {
+        "schema": "framework-nice-report-v2", "config_identity": config.identity(),
+        "batch_id": batch_id, "training_order": list(training_order),
+        "task_ids": [t.task_id for t in targets],
+        "denominator": config.rollouts_per_task,
+        "aggregation": config.aggregation,
+        "sample_ids": [s.sample_id for s in samples],
+        "scoring_model_ref": asset.scoring_model_ref, "adam_identity": asset.adam_identity,
+        "coordinates": asset.coordinates, "zero_target": config.zero_target,
+        "optimizer_step_called": False, "weights_updated": False,
+        "real_reward_gain_verified": False, "unit": "dimensionless_proxy",
+    }
+    if not any(nonzero):
+        return {**base, "sample_scores": {}, "batch_surrogate": None,
+                "batch_reduction": config.batch_reduction,
+                "comparable": False, "reason": "ALL_VALIDATION_DIRECTIONS_ZERO"}
     projected_targets = [count_sketch(v, config.projection_dimension, config.projection_seed)
                          for v in target_vectors]
     projected_samples = [count_sketch(v, config.projection_dimension, config.projection_seed)
                          for v in sample_vectors]
     matrix = score_matrix(projected_samples, projected_targets)
     per_sample = [max(row) for row in matrix]
-    batch_value = math.fsum(per_sample) / len(per_sample)
+    sample_scores = {
+        sample.sample_id: {
+            "task_scores": {target.task_id: float(matrix[i][j])
+                            for j, target in enumerate(targets)},
+            "max": float(per_sample[i]),
+        }
+        for i, sample in enumerate(samples)
+    }
+    if config.aggregation == "skill_conditioned_v1":
+        aggregate = _skill_conditioned(
+            matrix, targets=targets, samples=samples,
+            main_skills=config.main_skills, skill_by_sample=skill_by_sample)
+        if not aggregate["comparable"]:
+            return {**base, "sample_scores": sample_scores,
+                    "batch_surrogate": None, "batch_reduction": config.batch_reduction,
+                    "comparable": False, "reason": aggregate["reason"],
+                    "missing_skills": aggregate["missing_skills"],
+                    "skill_denominators": aggregate["skill_denominators"],
+                    "memberships": aggregate["memberships"],
+                    "zero_pairs": aggregate["zero_pairs"]}
+        batch_value = aggregate["batch_value"]
+        extra = {
+            "skill_scores": aggregate["skill_scores"],
+            "memberships": aggregate["memberships"],
+            "skill_denominators": aggregate["skill_denominators"],
+            "zero_pairs": aggregate["zero_pairs"],
+            "aggregation_detail": aggregate["aggregation"],
+            "batch_reduction": config.batch_reduction,
+        }
+    else:
+        batch_value = math.fsum(per_sample) / len(per_sample)
+        extra = {"batch_reduction": config.batch_reduction}
     if not _state_equal(adam_before, asset.adam_state):
         raise FrameworkNICEInvalid("Read-only Adam state changed during evaluation")
-    return {
-        "schema": "framework-nice-report-v1", "config_identity": config.identity(),
-        "batch_id": batch_id, "training_order": list(training_order),
-        "task_ids": [t.task_id for t in targets], "denominator": 20,
-        "sample_ids": [s.sample_id for s in samples],
-        "sample_scores": {
-            sample.sample_id: {
-                "task_scores": {target.task_id: float(matrix[i][j])
-                                for j, target in enumerate(targets)},
-                "max": float(per_sample[i]),
-            }
-            for i, sample in enumerate(samples)
-        },
-        "batch_surrogate": float(batch_value), "batch_reduction": config.batch_reduction,
-        "scoring_model_ref": asset.scoring_model_ref, "adam_identity": asset.adam_identity,
-        "coordinates": asset.coordinates, "zero_target": config.zero_target,
-        "comparable": True, "reason": None,
-        "optimizer_step_called": False, "weights_updated": False,
-        "real_reward_gain_verified": False, "unit": "dimensionless_proxy",
-    }
+    return {**base, "sample_scores": sample_scores, "batch_surrogate": float(batch_value),
+            **extra, "comparable": True, "reason": None}

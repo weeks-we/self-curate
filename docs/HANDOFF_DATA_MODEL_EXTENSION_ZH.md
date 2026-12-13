@@ -65,6 +65,10 @@ python -m self_curate.experiments.ordinary.exp003_execute run --plan "$RUN/plan/
 
 旧Random IDs通过training-plan --selection old:coding:random10=/path/ids.json导入（数组或{ids:[...]}），验证成员/配额/嵌套并记录SHA；其他领域比例同理。不导入时生成新固定清单，不能假称与旧Qwen相同。
 
+## 代码版本和计划
+
+首次启动可以在完整的最新检出上重新执行环境预检、生成 training-plan 和 Initial。记录 commit 和 plan.source_code_hash。生成计划后冻结整个 src/self_curate 及安装环境。即使只更新框架模块也会改变源码哈希，已有计划的后续分支、补测和恢复应使用原目录及对应源码。需要更新时另建检出和运行目录，勿覆盖旧计划或修改哈希。
+
 ## 命名、恢复与清理
 
 计划UTC时间+短ID，分支带plan run ID和完整job hash，每次启动新session。训练input/监督token、更新步和墙钟/GPU资源，生成input/output token、CPU判分耗时、NVML分别保存。无价格金额null，不与云区间重叠相加。

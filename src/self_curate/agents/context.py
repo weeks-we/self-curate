@@ -8,6 +8,7 @@ tokenizer counter; otherwise the estimator and margin are recorded explicitly.
 """
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass
 import json
 import math
@@ -77,7 +78,7 @@ def tool_token_estimate(tool_definitions):
     rows = []
     for tool in tool_definitions:
         if isinstance(tool, dict):
-            rows.append({k: tool.get(k) for k in ("name", "description", "inputs")})
+            rows.append(tool)
         else:
             rows.append({
                 "name": getattr(tool, "name", type(tool).__name__),
@@ -103,6 +104,109 @@ def _summarize(value, *, limit=24):
     if isinstance(value, list):
         return {"count": len(value), "first": value[:4]}
     return value
+
+
+def reduce_optional(payload, changes):
+    """Remove only recoverable presentation details, never objective or action data."""
+    work = payload.get("work") or {}
+    if not work.get("task_card_id"):
+        return False
+
+    def record(path, value):
+        changes.append({"field": path, "sha256": digest(value)})
+        return True
+
+    if work.get("work_guide"):
+        return record("work_guide", work.pop("work_guide"))
+    node = work.get("node") or {}
+    for key in ("output_ids", "exclusions"):
+        if isinstance(node, dict) and node.get(key):
+            return record("node." + key, node.pop(key))
+    history = work.get("history")
+    if isinstance(history, list) and len(history) > 1 and work.get("history_refs"):
+        removed = history[:-1]
+        work["history"] = history[-1:]
+        work["older_history_on_demand"] = len(removed)
+        return record("work.history[:-1]", removed)
+    # Preserve global citation indexes. Replace only old drill-down data,
+    # never the validity checks, distributions, current tool result or sample path.
+    observations = work.get("observations") or []
+    for row in observations[:-1]:
+        if not isinstance(row, dict) or row.get("tool") not in {
+                "node_samples", "metric_coverage", "round_history", "representative_samples"}:
+            continue
+        value = row.get("observation")
+        if isinstance(value, dict) and not value.get("on_demand") and len(canonical_json(value)) > 400:
+            row["observation"] = {"on_demand": True, "total": value.get("total"),
+                                  "note": "Read this tool again before citing omitted details."}
+            return record("observations.call." + str(row.get("call")), value)
+    return False
+
+
+def fit_messages(account, *, role, call_id, messages, tools, max_tokens, payload):
+    """Check the actual SDK messages. Repack a copy, keeping tool pairs intact."""
+    messages = deepcopy(messages)
+    local = deepcopy(payload)
+    changes = []
+    original = json.dumps(payload, ensure_ascii=False)
+    stage = (payload.get("work") or {}).get("task_card_id")
+    initial = None
+    while True:
+        try:
+            account.check(role=role, call_id=call_id, messages=messages, tools=tools,
+                          max_tokens=max_tokens, stage=stage, trimmed=changes,
+                          initial_total=initial)
+            return messages
+        except ContextBudgetExceeded as exc:
+            receipt = exc.details.get("receipt")
+            if not receipt or receipt["output_max_tokens"] != account.output_reserve:
+                raise
+            initial = initial or receipt["total_tokens"]
+            # The user task is embedded in Smol's message. Only replace its
+            # exact JSON serialization, never an arbitrary substring of evidence.
+            replaced = False
+            for msg in messages:
+                if msg.get("role") != "user":
+                    continue
+                content = msg.get("content")
+                pieces = content if isinstance(content, list) else [msg]
+                for piece in pieces:
+                    key = "text" if isinstance(content, list) else "content"
+                    if not isinstance(piece, dict) or original not in (piece.get(key) or ""):
+                        continue
+                    if reduce_optional(local, changes):
+                        updated = json.dumps(local, ensure_ascii=False)
+                        piece[key] = piece[key].replace(original, updated, 1)
+                        original = updated
+                        replaced = True
+                    break
+                if replaced:
+                    break
+            if replaced:
+                continue
+            # Only previous read-only exchanges can be dropped. Keep the latest
+            # result and every outstanding call, including parallel calls.
+            groups = []
+            for i, msg in enumerate(messages):
+                calls = msg.get("tool_calls") or []
+                if msg.get("role") != "assistant" or not calls:
+                    continue
+                ids = {c.get("id") for c in calls}
+                end = i + 1
+                while end < len(messages) and messages[end].get("role") == "tool":
+                    end += 1
+                if None not in ids and ids == {x.get("tool_call_id") for x in messages[i+1:end]}:
+                    groups.append((i, end, calls))
+            for start, end, calls in groups[:-1]:
+                names = [(c.get("function") or {}).get("name") for c in calls]
+                if all(n in {"node_samples", "round_history", "representative_samples",
+                             "training_exposure", "operator_catalog", "sample_path"} for n in names):
+                    changes.append({"field": "old_tool_exchange", "tools": names,
+                                    "sha256": digest(messages[start:end])})
+                    del messages[start:end]
+                    break
+            else:
+                raise
 
 
 def pack_role_context(
@@ -151,25 +255,31 @@ def pack_role_context(
         "model_ref": model_ref,
         "memory_namespace": namespace,
         "prompt_hash": prompt_hash,
-        "work": work,
+        "work": deepcopy(work),
         "history": list(history),
         "task_state": task_state,
+        "history_omitted": 0,
     }
     omitted = []
     summarised = False
     tool_truncated = []
+    initial_used = None
     while True:
         used = (_count(counter, canonical_json(payload))
                 + _count(counter, system_prompt))
+        initial_used = initial_used or used
         if used <= available:
             break
         if payload["history"]:
             omitted.append(payload["history"].pop(0))
+            payload["history_omitted"] = len(omitted)
             continue
         if not summarised and payload.get("task_state"):
             payload["task_state"] = _summarize(payload["task_state"])
             payload["task_state_summary"] = True
             summarised = True
+            continue
+        if reduce_optional(payload, tool_truncated):
             continue
         mandatory = _count(counter, canonical_json({
             "system": system_prompt, "work": payload["work"],
@@ -182,10 +292,10 @@ def pack_role_context(
             budget=policy.to_dict(),
             estimated_mandatory_tokens=mandatory,
             available_tokens=available,
-            history_omitted=len(omitted),
+            history_omitted=len(omitted), initial_tokens=initial_used, trimmed=tool_truncated,
         )
     payload["history_omitted"] = len(omitted)
-    payload["history_dropped_call_ids"] = [entry.get("call_id") for entry in omitted if isinstance(entry, dict)]
+
     decision = {
         "limit": policy.limit,
         "output_reserve": policy.output_reserve,
@@ -197,11 +307,14 @@ def pack_role_context(
         "estimator": policy.estimator,
         "counter_kind": policy.counter_kind,
         "history_omitted": len(omitted),
+        "initial_tokens": initial_used,
+        "history_dropped_call_ids": [e.get("call_id") for e in omitted if isinstance(e, dict)],
+        "retained_work_fields": sorted(payload["work"]),
         "task_state_summarised": summarised,
         "tool_results_truncated": tool_truncated,
         "policy_hash": digest(policy.to_dict()),
     }
-    payload["context_budget"] = decision
+    # Accounting belongs in the audit log, not the model input.
     return payload, decision
 
 
@@ -278,6 +391,8 @@ class TokenAccount:
             rendered = self.tokenizer.apply_chat_template(
                 list(messages), tokenize=True, add_generation_prompt=True,
             )
+            if hasattr(rendered, "keys"):
+                rendered = rendered["input_ids"]
             return len(rendered), "chat_template", True, False, None
         except Exception as chat_exc:
             try:
@@ -287,7 +402,7 @@ class TokenAccount:
                 return self._fallback_text(serialized, exc)
 
     def check(self, *, role, call_id, messages, tools=(), max_tokens=None,
-              tool_definitions=None):
+              tool_definitions=None, stage=None, trimmed=(), initial_total=None):
         self.sequence += 1
         try:
             (message_tokens, message_method, message_exact,
@@ -309,7 +424,7 @@ class TokenAccount:
                 "context_limit": self.limit,
                 "margin_tokens": self.margin_tokens,
                 "total_tokens": None, "exact": False, "passed": False,
-                "trimmed": [],
+                "trimmed": list(trimmed), "stage": stage, "initial_total": initial_total,
             }
             self.receipts.append(receipt)
             if self.receipts_path is not None:
@@ -321,6 +436,13 @@ class TokenAccount:
         tool_tokens = tool_token_estimate(tool_payload)
         tool_method = "chars_div_3" if tool_tokens else "none"
         tool_exact = False
+        if tool_tokens and self.tokenizer is not None and all(isinstance(t, dict) for t in tool_payload):
+            try:
+                tool_tokens = len(self.tokenizer.encode(canonical_json(tool_payload), add_special_tokens=False))
+                tool_method = "tokenizer_encode_schema"
+            except Exception:
+                # Keep tool accounting explicitly estimated if only the chat template works.
+                tool_method = "chars_div_3"
         protocol_tokens = self.margin_tokens
         protocol_method = "configured_margin"
         protocol_exact = False
@@ -351,7 +473,7 @@ class TokenAccount:
             "total_tokens": total,
             "exact": exact,
             "passed": total <= self.limit and output == self.output_reserve,
-            "trimmed": [],
+            "trimmed": list(trimmed), "stage": stage, "initial_total": initial_total or total,
         }
         self.receipts.append(receipt)
         if self.receipts_path is not None:

@@ -4,6 +4,8 @@
   "approved": false,
   "synthetic": false,
   "engineering_only": true,
+  "protocol": "skill_conditioned_v1",
+  "history_protocol": "structured_round_v1",
   "model": {
     "hf": "Qwen/Qwen3-4B",
     "revision": null,
@@ -14,6 +16,7 @@
     "rank": 8,
     "alpha": 16,
     "dropout": 0.0,
+    "bias": "none",
     "target_modules": [
       "q_proj",
       "k_proj",
@@ -25,13 +28,17 @@
     ],
     "parameterization": "lora",
     "base_frozen": true,
+    "world_size": 1,
     "micro_batch_size": 1,
+    "gradient_accumulation_steps": 32,
+    "global_batch_size": 32,
     "max_length": 2048,
-    "agent_context_tokens": 8192,
-    "agent_context_tokens_max": 16384,
+    "agent_context_tokens": 32768,
+    "agent_context_tokens_max": 32768,
     "rounds": 3,
     "inner_attempts_per_round": 5,
-    "round_budgets": [2, 2, 2]
+    "pool_fraction": 0.1,
+    "round_budgets": null
   },
   "training": {
     "optimizer": "adamw",
@@ -45,13 +52,28 @@
     "adam_beta2": 0.999,
     "adam_epsilon": 1e-08,
     "max_grad_norm": 1.0,
+    "learning_rate": 5e-06,
+    "seed": 42,
+    "epochs": 1,
     "save_strategy": "epoch",
     "supervision_policy": "last_assistant_only_v1"
   },
+  "resources": {
+    "gpus": 1,
+    "gpu_memory_gb": 48
+  },
   "skill_catalog": [],
   "inner_mode": "nice",
+  "nice_rollouts": 1,
+  "dev_per_skill": 20,
+  "dev_count": 20,
   "acceptance": "accept_completed",
-  "acceptance_reason": "engineering_smoke_accept_completed",
+  "acceptance_reason": "protocol_accept_completed",
+  "context_limits": [
+    8192,
+    16384,
+    32768
+  ],
   "assets": {
     "pool": null,
     "dev": null,
@@ -65,5 +87,6 @@
     "scoring_scoring_model_ref": null,
     "scoring_adam_receipt": null
   },
-  "note": "First-run matching LoRA scoring Adam is an explicit startup dependency; no fresh-Adam/warmup fallback."
+  "note": "First-run matching LoRA scoring Adam is an explicit startup dependency; no fresh-Adam/warmup fallback. Real prompt/manual/tool schema is the same complete English protocol as the full profile.",
+  "nice_rollouts_note": "LoRA M=1; full M=4. The old M=2/M=20 engineering values remain historical only."
 }

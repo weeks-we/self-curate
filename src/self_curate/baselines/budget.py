@@ -107,6 +107,9 @@ class Ledger:
         for name in (*TOKEN_FIELDS, *COUNT_FIELDS):
             if name in values:
                 value = values.pop(name)
+                if value is None and name in TOKEN_FIELDS:
+                    row[name] = None
+                    continue
                 if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                     raise BaselineError(Codes.INVALID_CONFIG, "Ledger counter must be a nonnegative int", field=name, value=repr(value))
                 row[name] = value

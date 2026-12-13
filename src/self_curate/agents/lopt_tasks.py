@@ -40,11 +40,11 @@ def protocol_hash(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def _exact(payload, required, what):
+def _exact(payload, required, what, *, optional=()):
     if not isinstance(payload, dict):
         raise ValueError(f"{what} must be a JSON object")
     missing = sorted(required - set(payload))
-    unknown = sorted(set(payload) - required)
+    unknown = sorted(set(payload) - required - set(optional))
     if missing or unknown:
         raise ValueError(f"{what} schema mismatch; missing={missing} unknown={unknown}")
 
@@ -134,6 +134,8 @@ def validate_inner_revision(payload, *, parent_program, mode="V3", attempt_index
         payload,
         {"task", "parent_program_id", "parent_recipe_hash", "program", "change_summary", "hypothesis", "cited_feedback_id"},
         "inner_revision",
+        optional={"cited_report_hash", "cited_observation_ids", "no_change",
+                  "expected_flow_change", "validation_metric"},
     )
     if payload["task"] != "inner_revision":
         raise ValueError("Expected task=inner_revision")
@@ -145,7 +147,19 @@ def validate_inner_revision(payload, *, parent_program, mode="V3", attempt_index
         raise ValueError("parent_program_id does not match the parent")
     if payload["parent_recipe_hash"] != parent_program.recipe_hash:
         raise ValueError("parent_recipe_hash does not match the parent")
-    program = _program(payload["program"], expected_parent_id=parent_program.program_id)
+    if "no_change" in payload and type(payload["no_change"]) is not bool:
+        raise ValueError("no_change must be boolean")
+    program = _program(payload["program"], expected_parent_id=(
+        parent_program.parent_id if payload.get("no_change") else parent_program.program_id))
+    if payload.get("no_change") and program.recipe_hash != parent_program.recipe_hash:
+        raise ValueError("no_change must retain the exact parent program")
+    if "cited_observation_ids" in payload and not (
+            isinstance(payload["cited_observation_ids"], list)
+            and all(isinstance(v, str) for v in payload["cited_observation_ids"])):
+        raise ValueError("cited_observation_ids must be a list of text IDs")
+    for key in ("expected_flow_change", "validation_metric", "cited_report_hash"):
+        if key in payload and (not isinstance(payload[key], str) or not payload[key].strip()):
+            raise ValueError(f"{key} must be non-empty text")
     for key in ("change_summary", "hypothesis", "cited_feedback_id"):
         if not isinstance(payload[key], str) or not payload[key].strip():
             raise ValueError(f"{key} must be a non-empty string")

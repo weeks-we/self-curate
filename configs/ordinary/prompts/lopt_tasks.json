@@ -1,7 +1,7 @@
 {
   "schema_version": "1",
   "protocol_id": "ordinary-lopt-tasks",
-  "revision": "2026-11-25",
+  "revision": "2026-12-12-skill-conditioned-v1",
   "frozen": true,
   "common_rules": [
     "Only registered operators and catalog skill IDs may appear; never infer a skill from free text.",
@@ -9,21 +9,38 @@
     "Every response cites cited_feedback_id from the supplied work item.",
     "A proposed refresh plan is never executed directly; the system validates and binds it.",
     "A program is executed only after deterministic ProgramSpec validation.",
-    "V0 and V1 never change the initial program; V1 also never calls round_policy and reuses the explicit skill set frozen from that program; only V3 may propose a revision.",
-    "The same pair experiment generates its initial program once and shares it across V0/V1/V3."
+    "Each outer round emits one round_policy and then one round_initial_program with parent_id=null; V0/V1 legacy runs keep their old one-program protocol.",
+    "Only the current outer round's structured history enters prompts; prior-round role chat is excluded but retained in durable records.",
+    "The skill-conditioned NICE proxy uses 20 development tasks per frozen skill and M=1 (LoRA) or M=4 (full)."
   ],
   "tasks": {
     "initial_program": {
-      "purpose": "Create the one frozen starting program for a (model, domain) pair.",
-      "when": "Once, after the initial model is evaluated on the frozen development set and the overall/per-skill summary is built.",
+      "purpose": "Create this outer round's starting program, bound to the round policy.",
+      "when": "Once per outer round, after round_policy and the accepted-model development report; never once per whole run.",
       "input_schema": {
         "task": "initial_program",
-        "model_ref": {"model_hash": "string", "tokenizer_hash": "string"},
-        "development_result": {"result_id": "string", "overall": "object", "per_skill": "object"},
-        "skill_catalog": ["string"],
-        "operator_catalog": ["string"],
-        "metric_catalog": ["string"],
-        "budget": {"selected_records": "integer|null", "epochs": "integer|null"},
+        "model_ref": {
+          "model_hash": "string",
+          "tokenizer_hash": "string"
+        },
+        "development_result": {
+          "result_id": "string",
+          "overall": "object",
+          "per_skill": "object"
+        },
+        "skill_catalog": [
+          "string"
+        ],
+        "operator_catalog": [
+          "string"
+        ],
+        "metric_catalog": [
+          "string"
+        ],
+        "budget": {
+          "selected_records": "integer|null",
+          "epochs": "integer|null"
+        },
         "prompt_version": "string"
       },
       "output_schema": {
@@ -35,7 +52,14 @@
           "seed": "integer",
           "output": "node_id",
           "nodes": [
-            {"id": "node_id", "op": "registered operator", "inputs": ["eligible_pool or node_id"], "params": "object"}
+            {
+              "id": "node_id",
+              "op": "registered operator",
+              "inputs": [
+                "eligible_pool or node_id"
+              ],
+              "params": "object"
+            }
           ]
         },
         "rationale": "string",
@@ -51,22 +75,37 @@
     },
     "round_policy": {
       "purpose": "Choose this round's main skill direction and policy from the current accepted model's development result.",
-      "when": "At the start of every V0 or V3 outer round after initialization; V0 records it for audit only. V1 never calls this task: its direction is the frozen explicit skill set of the shared initial program.",
+      "when": "At the start of every V3 outer round, before that round's initial_program; reads the current accepted-model report, frozen budget and necessary system state, not prior-round role chat.",
       "input_schema": {
         "task": "round_policy",
         "outer_round": "integer",
         "mode": "V0|V1|V3",
-        "accepted_model_ref": {"model_hash": "string"},
-        "development_result": {"result_id": "string", "overall": "object", "per_skill": "object"},
-        "history": [{"round": "integer", "accepted": "boolean", "main_skills": ["string"], "result_id": "string"}],
-        "skill_catalog": ["string"],
-        "metric_catalog": ["string"],
-        "budget": {"per_round_selected_records": "integer|null", "epochs": "integer|null"},
+        "accepted_model_ref": {
+          "model_hash": "string"
+        },
+        "development_result": {
+          "result_id": "string",
+          "overall": "object",
+          "per_skill": "object"
+        },
+        "history": "current-round structured entries only",
+        "skill_catalog": [
+          "string"
+        ],
+        "metric_catalog": [
+          "string"
+        ],
+        "budget": {
+          "per_round_selected_records": "integer|null",
+          "epochs": "integer|null"
+        },
         "prompt_version": "string"
       },
       "output_schema": {
         "task": "round_policy",
-        "main_skills": ["catalog skill ID"],
+        "main_skills": [
+          "catalog skill ID"
+        ],
         "policy": "string",
         "rationale": "string",
         "cited_feedback_id": "string"
@@ -83,10 +122,22 @@
       "input_schema": {
         "task": "inner_revision",
         "mode": "V3",
-        "parent_program": {"program_id": "string", "recipe_hash": "string", "program": "ProgramSpec"},
-        "evaluation_feedback": {"feedback_id": "string", "metrics": "object", "constraints": "object"},
-        "skill_catalog": ["string"],
-        "operator_catalog": ["string"],
+        "parent_program": {
+          "program_id": "string",
+          "recipe_hash": "string",
+          "program": "ProgramSpec"
+        },
+        "evaluation_feedback": {
+          "feedback_id": "string",
+          "metrics": "object",
+          "constraints": "object"
+        },
+        "skill_catalog": [
+          "string"
+        ],
+        "operator_catalog": [
+          "string"
+        ],
         "fixed_policy": "object",
         "attempt_index": "integer",
         "max_attempts": 5,
@@ -113,6 +164,17 @@
   "freeze_requirements": {
     "prompt_hash": "sha256 of lopt.json and lopt_tasks.json at freeze time",
     "bind_to_result": "model_ref + development_result_id + prompt_version + program_hash",
-    "per_pair_once": "V0/V1/V3 of the same pair share the exact initial program_id and recipe_hash"
+    "per_pair_once": "Legacy V0/V1/V3 initial program remains one per pair; the new skill-conditioned V3 protocol generates one program per outer round."
+  },
+  "skill_conditioned_nice": {
+    "protocol": "skill_conditioned_v1",
+    "tasks_per_skill": 20,
+    "rollouts_per_task": {
+      "lora": 1,
+      "full": 4
+    },
+    "aggregation": "per-skill mean of sample max, then equal-weight macro mean over the frozen policy skills",
+    "incomparable": "missing coverage or all-zero target directions are explicit; never filled with zero or an overall max",
+    "outside_policy": "a selected sample whose labels do not intersect the frozen skill set is rejected by ID"
   }
 }

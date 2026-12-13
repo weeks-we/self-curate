@@ -352,7 +352,15 @@ class BackendTrainer:
         return {
             "batch_manifest_hash": sha(manifest_path) if batch_manifest is not None else None,
             "batch_manifest_path": str(manifest_path.resolve()) if batch_manifest is not None else None,
-            "model_ref": {**model, "identity": str(model_hash), "base_path": model.get("base_path"), "adapter": model.get("adapter")},
+            "model_ref": {
+                **model, "identity": str(model_hash),
+                **({"weights_hash": model.get("base_identity") or model.get("weights_hash"),
+                    "adapter_hash": str(model_hash),
+                    "parameterization": "lora"}
+                   if self.config["training"].get("parameterization") == "lora"
+                   else {}),
+                "base_path": model.get("base_path"), "adapter": model.get("adapter"),
+            },
             "model_hash": str(model_hash),
             "supervised_tokens": job["supervised_tokens"],
             "cost_usd": cost,

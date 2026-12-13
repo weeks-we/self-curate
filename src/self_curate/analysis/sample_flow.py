@@ -234,7 +234,8 @@ def load_flow(root):
 def verify_flow(flow, *, view, batch):
     if flow.get("schema") != SCHEMA:
         raise ValueError("Unsupported sample flow")
-    if flow.get("batch_id") != batch.batch_id or flow.get("final_batch", {}).get("batch_id") != batch.batch_id:
+    final_batch = flow.get("final_batch") or {}
+    if flow.get("batch_id") != batch.batch_id or final_batch.get("batch_id") != batch.batch_id:
         raise ValueError("Sample flow belongs to another batch")
     if list(flow.get("final_order") or []) != list(batch.training_order):
         raise ValueError("Sample flow final training order changed")
@@ -330,6 +331,8 @@ class SampleFlowQuery:
         return {"node_id": node_id, "records": node["output_records"][offset:offset + limit]}
 
     def group_stats(self, field, node_id=None):
+        if field == "skill":
+            field = "skills"
         allowed = set(STATIC_FIELDS) | {"metric:nll", "metric:entropy"}
         if field not in allowed:
             raise ValueError("Unsupported group field")

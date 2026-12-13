@@ -1,0 +1,28 @@
+{
+  "schema": "framework-if-labels-v1",
+  "source": {
+    "repo": "allenai/tulu-3-sft-personas-instruction-following",
+    "revision": "fe0c7d350c9b4542b8d829a6f1daa1c259f0ba0e",
+    "split": "train"
+  },
+  "label_version": "native-map-v2",
+  "label_status": "native",
+  "rows": 29960,
+  "memberships": {
+    "format": 14207,
+    "lexical": 8758,
+    "length": 8872,
+    "case": 6765,
+    "language": 4542,
+    "punctuation": 2387,
+    "composition": 4663,
+    "required_content": 4571,
+    "boundary": 2485
+  },
+  "original_sha256": "6a0af216a69b8252de94d1f74d417ed5de719b698d7f973a4871afc159087a2d",
+  "sha256": "56f1cd673347611291d78dcf0fb2d21a523f724019947beb1953edb1fea62fe4",
+  "fields": [
+    "content_hash",
+    "skills"
+  ]
+}

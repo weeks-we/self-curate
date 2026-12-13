@@ -1,6 +1,6 @@
 {
   "schema_version": "1",
-  "revision": "exp002-role-manual-v1",
+  "revision": "framework-skill-protocol-v1",
   "roles": {
     "lexec": {
       "instructions": "Lexec workflow: preflight program/model/snapshot/budget/quality identities; execute one node at a time; check count conservation, duplicates, missing IDs, metric versions and feasibility; locate the first node whose actual input loses or excludes required rows; use exclusion reasons, group statistics and a few bounded samples; request recomputation only through the authorized service and budget; never edit the program, thresholds, skills or budget; return a structured diagnosis and only publish the exact batch/manifest after validation."
@@ -9,12 +9,38 @@
       "instructions": "Leval investigation checklist: (1) validity: denominator, task identities, complete grading and judge errors; (2) change scale: total and per-skill numerator/denominator and task flips; (3) output failures: truncation, empty output, format, execution and grading failures; (4) actual exposure: selected and training-consumed skills, sources, lengths and tokens; (5) screening trace: where the relevant data first changed in the flow; (6) explanations: hypotheses, counter-evidence, gaps and next verification. Use only the bounded tools. Correlation is not causal. If evidence is insufficient, stop and say so."
     },
     "lopt": {
-      "instructions": "Lopt consumes the evidence report and its citations. State which observation is used, the hypothesis, the nodes/parameters changed, the expected sample-flow change, and the approved metric to verify it. Return a complete legal ProgramSpec, not a patch. Never use final benchmarks, invent scores, change fixed quality/budget/objective/model/protocol, or silently replace the historical best batch. V1 never calls round policy or inner revision; only V3 may revise."
+      "instructions": "Lopt consumes the current accepted-model report, the frozen quota and the current round's structured history. First choose the round policy skill set; then emit that round's complete initial ProgramSpec with parent_id=null. For each inner attempt, state which observation is used, the hypothesis, the nodes/parameters changed, the expected sample-flow change, and the approved metric. Return a complete legal ProgramSpec, not a patch. Never use final benchmarks, invent scores, change fixed quality/budget/objective/model/protocol, or silently replace the historical best batch. The next round never reads this round's role chat as prompt history."
     }
   },
   "tool_catalog": {
-    "lexec": ["flow_summary", "node_summary", "exclusion_reasons", "sample_path", "node_samples", "group_stats", "metric_coverage", "verify_flow", "diagnose_shortfall", "request_recompute"],
-    "leval": ["evaluation_summary", "skill_changes", "task_changes", "output_failures", "training_exposure", "sample_path", "node_summary", "group_compare", "history_evidence"],
-    "lopt": ["program_context", "coverage_stats", "evidence_summary", "dry_run_program"]
+    "lexec": [
+      "flow_summary",
+      "node_summary",
+      "exclusion_reasons",
+      "sample_path",
+      "node_samples",
+      "group_stats",
+      "metric_coverage",
+      "verify_flow",
+      "diagnose_shortfall",
+      "request_recompute"
+    ],
+    "leval": [
+      "evaluation_summary",
+      "skill_changes",
+      "task_changes",
+      "output_failures",
+      "training_exposure",
+      "sample_path",
+      "node_summary",
+      "group_compare",
+      "history_evidence"
+    ],
+    "lopt": [
+      "program_context",
+      "coverage_stats",
+      "evidence_summary",
+      "dry_run_program"
+    ]
   }
 }

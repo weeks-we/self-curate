@@ -11,12 +11,18 @@ def build(job):
         model=cls.from_pretrained(job['model_path'],local_files_only=True,dtype=torch.bfloat16)
         model.config.use_cache=False
         for p in model.parameters():p.requires_grad_(False)
-        model=get_peft_model(model,LoraConfig(
-            r=int(settings.get('rank',8)),lora_alpha=int(settings.get('alpha',16)),
-            lora_dropout=float(settings.get('dropout',0.0)),bias='none',
-            target_modules=list(settings.get('target_modules') or (
-                'q_proj','k_proj','v_proj','o_proj','gate_proj','up_proj','down_proj')),
-            task_type='CAUSAL_LM'))
+        parent=job.get('parent_adapter')
+        if parent:
+            from peft import PeftModel
+            model=PeftModel.from_pretrained(model,parent,is_trainable=True,
+                                            local_files_only=True)
+        else:
+            model=get_peft_model(model,LoraConfig(
+                r=int(settings.get('rank',8)),lora_alpha=int(settings.get('alpha',16)),
+                lora_dropout=float(settings.get('dropout',0.0)),bias='none',
+                target_modules=list(settings.get('target_modules') or (
+                    'q_proj','k_proj','v_proj','o_proj','gate_proj','up_proj','down_proj')),
+                task_type='CAUSAL_LM'))
         names=[n for n,p in model.named_parameters() if p.requires_grad]
         if not names or any('lora_' not in n for n in names):
             raise ValueError('LoRA attached no adapter-only trainable parameters')

@@ -27,7 +27,8 @@ class LoptRevisionBlocked(RuntimeError):
 
 class LoptEvidenceRunner:
     def __init__(self, runtime, *, parent_program, report, flow, skills,
-                 edit_policy, max_attempts=3, timeout_seconds=30, validation_metric="selection_dev"):
+                 edit_policy, max_attempts=3, timeout_seconds=30, validation_metric="selection_dev",
+                 history_refs=(), history_entries=(), artifact_refs=None):
         require(report is not None and report.get("report_hash"), "Lopt needs a validated evidence report")
         validate_report(report, flow_id=flow["flow_id"])
         self.runtime = runtime
@@ -39,6 +40,9 @@ class LoptEvidenceRunner:
         self.max_attempts = int(max_attempts)
         self.timeout_seconds = float(timeout_seconds)
         self.validation_metric = str(validation_metric)
+        self.history_refs = list(history_refs)
+        self.history_entries = list(history_entries)
+        self.artifact_refs = dict(artifact_refs or {})
         self.attempts = []
 
     def _observation_index(self):
@@ -106,7 +110,23 @@ class LoptEvidenceRunner:
         known = self._observation_index()
         errors = []
         for attempt in range(1, self.max_attempts + 1):
+            from self_curate.agents.stage_protocol import build_work
+            stage_work = build_work(
+                stage="inner_revision",
+                scope={"round": None, "attempt": attempt,
+                       "stage": "inner_revision",
+                       "program_hash": self.parent.recipe_hash,
+                       "batch_id": self.flow.get("batch_id")},
+                inputs={"evidence_report": self.report["report_hash"],
+                        "flow": self.flow["flow_id"],
+                        "best_program": self.parent.recipe_hash,
+                        **getattr(self, "artifact_refs", {})},
+                history_refs=self.history_refs,
+                extra={"history": list(self.history_entries)},
+                budget={"attempt_index": attempt, "max_attempts": self.max_attempts},
+                feedback_id=self.report["report_hash"])
             work = {
+                **stage_work,
                 "kind": "lopt_inner_revision",
                 "task": "inner_revision",
                 "mode": "V3",
@@ -165,6 +185,13 @@ class LoptEvidenceRunner:
                     "model_call_id": reply.call_id,
                 }
             except Exception as exc:
+                cursor = exc
+                for _ in range(10):
+                    if "budget_exhausted" in str(cursor).lower():
+                        raise
+                    cursor = getattr(cursor, "__cause__", None) or getattr(cursor, "__context__", None)
+                    if cursor is None:
+                        break
                 error = (
                     exc.to_dict() if isinstance(exc, ContractError)
                     else {"code": ErrorCode.ARTIFACT_MISMATCH.value, "message": str(exc),

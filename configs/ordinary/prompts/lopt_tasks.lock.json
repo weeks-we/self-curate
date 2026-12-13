@@ -1,15 +1,15 @@
 {
   "schema_version": "1",
   "frozen": true,
-  "revision": "2026-11-27",
+  "revision": "2026-12-12-skill-conditioned-v1",
   "files": {
     "lopt.json": {
-      "sha256": "956d6ad30c663ce7a26ca4c1f93ef8a07f7b7f5ac1d4de8bb7157486a898bb11",
-      "bytes": 1449
+      "sha256": "6f7e358b2c7e4087fbaeaaf5af04f1a31e6a5be1c1da45dbaa6ddb0cae9b045c",
+      "bytes": 1601
     },
     "lopt_tasks.json": {
-      "sha256": "e7c810becd176527e616f6af34c986dcdcec8c986a6ceac4f007a80bab001fcb",
-      "bytes": 5604
+      "sha256": "8518210a8f109f8a1d4ba6045dc31e4e129953b06c78af46f9f9d02104da01f4",
+      "bytes": 6969
     }
   }
 }

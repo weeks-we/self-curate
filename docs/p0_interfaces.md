@@ -128,3 +128,20 @@ CostLedger 的内存 ID 索引不进入 JSON/hash；模型操作成本必须带 
 
 fixture 明确 backend=mock，包含声明的 3 任务/8 rollout、8 个样本梯度引用、2 个目标引用和完整记录链。
 CLI 退出码 0 表示契约验证通过，2 表示契约或 IO 错误。它不启动 GPU，也不表示已跑通 P2 的接受/拒绝状态机。
+
+
+## 2026-12-12 Framework protocol note
+
+Framework V3 server bundles are execution contracts, not mock P0 records.
+`skill_conditioned_v1`, `structured_round_v1`, per-skill 20-task development
+sets, M=1/M=4 NICE and the frozen 10% quota are validated by deterministic
+code; declared fixture bundle fields still do not constitute an executed
+search/training event. Final benchmarks remain outside optimization context.
+
+## 2026-12-13 IF 框架标签和外层 batch
+
+framework_if_pool 按旧 IF 发布的 ID、内容 SHA 和原生技能重建 29,960 条记录，压缩映射不包含问答或历史长度。具体长度按模型重算。框架 LoRA 1 卡与 Full 4/8 卡均为 global 32，micro 1，累积分别 32/8/4，筛选配额独立。普通实验一配置保持原值。CPU 核验标签索引及 training_spec，真实数据重建和多卡执行待现场验收。
+
+## 2026-12-13 独立框架手册和全参卡数
+
+exp003_six_run plan --full-gpus 4 或 8 固定单个全参作业的 world size 和 global 32。双四卡用各自独立的计划、目录、GPU 和服务。已有计划不得覆盖。CPU 测试覆盖 9 个模型与拓扑组合及错配拒绝，新实验一当前源码的 102 分支 mock 矩阵验证通过。并行吞吐及现场服务仍待 GPU 验证。

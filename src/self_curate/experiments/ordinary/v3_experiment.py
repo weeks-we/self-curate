@@ -22,6 +22,25 @@ from types import SimpleNamespace
 SCHEMA = "ordinary-v3-state-v1"
 
 
+class V3BudgetBlocked(RuntimeError):
+    """A shared API/tool budget refusal, not a selection-program failure."""
+
+    def __init__(self, status, round_index, detail):
+        super().__init__(status + " at round " + str(round_index) + ": " + str(detail))
+        self.status = status
+        self.round_index = int(round_index)
+        self.detail = str(detail)
+
+
+class V3RoundBlocked(RuntimeError):
+    """No feasible/comparable batch after the fixed inner attempts."""
+
+    def __init__(self, round_index, attempts):
+        super().__init__("blocked_no_feasible_batch at round " + str(round_index))
+        self.round_index = int(round_index)
+        self.attempts = list(attempts)
+
+
 class _SavedBatch:
     """Rebuild the exact saved BatchManifest view without a new search call."""
 
@@ -56,13 +75,17 @@ class V3Protocol:
     epoch_policy: dict
     dev_count: int
     improvement_threshold: float
+    synthetic_interaction: bool = False
 
     def __post_init__(self):
-        if self.rounds != 3:
+        if self.synthetic_interaction:
+            if self.rounds != 1 or self.max_inner_attempts != 2:
+                raise ValueError("Synthetic interaction check is one round with two evaluated attempts")
+        elif self.rounds != 3:
             raise ValueError("V3 is fixed to three outer rounds")
         if len(self.round_budgets) != self.rounds or any(type(v) is not int or v < 1 for v in self.round_budgets):
             raise ValueError("V3 needs one explicit positive selection budget per round")
-        if self.max_inner_attempts != 5:
+        if not self.synthetic_interaction and self.max_inner_attempts != 5:
             raise ValueError("V3 needs exactly five inner attempts (user-confirmed protocol)")
         if self.inner_mode not in ("nice", "candidate_sft"):
             raise ValueError("V3 inner_mode must be explicitly nice or candidate_sft")
@@ -78,6 +101,7 @@ class V3Protocol:
     def to_dict(self):
         return {"rounds": self.rounds, "round_budgets": list(self.round_budgets),
                 "max_inner_attempts": self.max_inner_attempts, "inner_mode": self.inner_mode,
+                **({"synthetic_interaction": True} if self.synthetic_interaction else {}),
                 "acceptance_policy": self.acceptance_policy.to_dict(), "epoch_policy": self.epoch_policy,
                 "dev_count": self.dev_count, "improvement_threshold": self.improvement_threshold}
 
@@ -85,7 +109,8 @@ class V3Protocol:
 class V3Runner:
     def __init__(self, *, program: ProgramSpec, skill_catalog, pool_ids, protocol: V3Protocol,
                  policy_provider, refresh_service, inner_factory, outer_train, acceptance,
-                 output, initial_model_ref, initial_model_hash, resume=False):
+                 output, initial_model_ref, initial_model_hash, resume=False,
+                 model_sync=None):
         if not isinstance(program, ProgramSpec):
             raise TypeError("V3 needs the same validated initial ProgramSpec as V0/V1")
         if not isinstance(protocol, V3Protocol):
@@ -106,6 +131,7 @@ class V3Runner:
         self.inner_factory = inner_factory
         self.outer_train = outer_train
         self.acceptance = acceptance
+        self.model_sync = model_sync
         self.output = Path(output)
         self.initial_model_ref = initial_model_ref
         self.initial_model_hash = str(initial_model_hash)
@@ -115,6 +141,7 @@ class V3Runner:
         self.exposed: set[str] = set()
         self.rounds: list[dict] = []
         self.attempts: list[dict] = []
+        self.blocked = None
 
     def _header(self):
         return {"schema": SCHEMA, "program_hash": self.program.recipe_hash,
@@ -129,7 +156,9 @@ class V3Runner:
         atomic_json(self.state_path, {**self._header(), "current_model": self.current,
                                       "exposed_ids": sorted(self.exposed),
                                       "rounds": self.rounds, "attempts": self.attempts,
-                                      "complete": len(self.rounds) == self.protocol.rounds})
+                                      "blocked": self.blocked,
+                                      "complete": (len(self.rounds) == self.protocol.rounds
+                                                   and self.blocked is None)})
 
     def _load(self):
         if not self.state_path.exists():
@@ -146,9 +175,20 @@ class V3Runner:
         self.exposed = set(payload["exposed_ids"])
         self.rounds = list(payload["rounds"])
         self.attempts = list(payload["attempts"])
+        self.blocked = payload.get("blocked")
 
     def run(self):
         self._load()
+        if self.blocked is not None:
+            if str(self.blocked.get("status", "")).startswith("blocked_budget"):
+                raise V3BudgetBlocked(self.blocked["status"],
+                                      self.blocked.get("round", 1),
+                                      self.blocked.get("detail", ""))
+            if str(self.blocked.get("status", "")).startswith("blocked_usage"):
+                raise V3BudgetBlocked(self.blocked["status"],
+                                      self.blocked.get("round", 1),
+                                      self.blocked.get("detail", ""))
+            raise V3RoundBlocked(self.blocked.get("round", 1), self.attempts)
         for round_index in range(len(self.rounds) + 1, self.protocol.rounds + 1):
             quota = self.protocol.round_budgets[round_index - 1]
             policy = self.policy_provider(model_ref=self.current, round_index=round_index,
@@ -178,10 +218,33 @@ class V3Runner:
                     elif record.get("program"):
                         attempt_program = parse_program(record["program"])
                 else:
-                    search = self.inner_factory(program=attempt_program, context=context,
-                                                round_index=round_index, attempt=attempt,
-                                                excluded_ids=tuple(sorted(self.exposed)), quota=quota)
-                    result = search.run() if hasattr(search, "run") else search()
+                    try:
+                        search = self.inner_factory(program=attempt_program, context=context,
+                                                    round_index=round_index, attempt=attempt,
+                                                    excluded_ids=tuple(sorted(self.exposed)), quota=quota)
+                        result = search.run() if hasattr(search, "run") else search()
+                    except Exception as exc:
+                        text_error = str(exc).lower()
+                        chain = []
+                        cursor = exc
+                        for _ in range(8):
+                            chain.append(type(cursor).__name__ + ":" + str(cursor))
+                            cursor = getattr(cursor, "__cause__", None) or getattr(cursor, "__context__", None)
+                            if cursor is None:
+                                break
+                        joined = " | ".join(chain).lower()
+                        if ("budget_exhausted" in joined
+                                or "unresolved unknown api call" in joined
+                                or "api call budget exhausted" in joined):
+                            status = ("blocked_usage_unresolved"
+                                      if "unknown api call" in joined
+                                      else "blocked_budget")
+                            self.blocked = {"round": round_index, "status": status,
+                                            "attempt": attempt,
+                                            "detail": str(exc)[:1000]}
+                            self._save()
+                            raise V3BudgetBlocked(status, round_index, exc) from exc
+                        raise
                     candidate = getattr(result, "best", None)
                     candidate_program = getattr(getattr(candidate, "request", None), "program", None)
                     recorded_program = (candidate_program.to_dict()
@@ -227,7 +290,37 @@ class V3Runner:
                 if next_program is not None:
                     attempt_program = next_program
             if best is None:
-                raise RuntimeError("V3 produced no feasible validated inner candidate")
+                self.blocked = {"round": round_index,
+                                "status": "blocked_no_feasible_batch",
+                                "attempts": self.protocol.max_inner_attempts}
+                self.rounds.append({"round": round_index,
+                                    "status": "blocked_no_feasible_batch",
+                                    "training_order": [],
+                                    "decision": "blocked_no_feasible_batch"})
+                self._save()
+                raise V3RoundBlocked(round_index, self.attempts)
+            # Verify the best is the maximum valid score and is the saved manifest.
+            valid_rows = [row for row in self.attempts
+                          if row["round"] == round_index and row.get("valid")
+                          and row.get("candidate")]
+            valid_scores = [(float(row["candidate"].get("score")), row) for row in valid_rows]
+            if not valid_scores:
+                raise RuntimeError("V3 best selection has no valid scored candidate")
+            max_score = max(score for score, _ in valid_scores)
+            if float(best_score) != max_score:
+                raise ValueError("V3 best score is not the maximum valid attempt score")
+            best_row = next(row for row in valid_rows
+                            if row["candidate"]["batch_id"] == best.request.batch.batch_id)
+            if tuple(best_row["candidate"]["batch"]["training_order"]) != tuple(
+                    best.request.batch.training_order):
+                raise AssertionError("V3 best candidate and saved manifest order differ")
+            best_verification = {
+                "round": round_index, "best_score": max_score,
+                "best_attempt": best_row["attempt"],
+                "best_batch_id": best.request.batch.batch_id,
+                "manifest_order_hash": digest(list(best.request.batch.training_order)),
+                "valid_attempt_count": len(valid_rows),
+            }
             # The exact historical best BatchManifest, never a re-materialized list.
             batch = best.request.batch
             if len(batch.training_order) != quota:
@@ -275,6 +368,10 @@ class V3Runner:
                                           "identity": stage_identity, "trained": trained})
             if not isinstance(trained, dict) or not trained.get("model_ref"):
                 raise ValueError("V3 outer training returned no model reference")
+            consumed = tuple(trained.get("training_order") or batch.training_order)
+            if consumed != tuple(batch.training_order):
+                raise ValueError("V3 training consumption differs from the best manifest")
+            best_verification["consumed_order_hash"] = digest(list(consumed))
             if decision is None:
                 decision = self.acceptance(model_ref=self.current, trained=trained,
                                            threshold=self.protocol.improvement_threshold,
@@ -291,6 +388,8 @@ class V3Runner:
                 raise ValueError("Saved V3 acceptance decision is invalid")
             if decision["outcome"] == "accept":
                 self.current = trained["model_ref"]
+                if self.model_sync is not None:
+                    self.model_sync(self.current)
             excluded_before = tuple(sorted(self.exposed))
             self.exposed.update(batch.training_order)
             best_attempt = next(a for a in self.attempts
@@ -310,7 +409,8 @@ class V3Runner:
                                 "model_after": self.current,
                                 "decision": decision["outcome"], "decision_evidence": decision.get("evidence"),
                                 "cost_receipt": trained.get("cost_receipt"),
-                                "cost_receipt_hash": trained.get("cost_receipt_hash")})
+                                "cost_receipt_hash": trained.get("cost_receipt_hash"),
+                                "best_verification": best_verification})
             self._save()
             atomic_json(round_stage, {"stage": "committed", "identity": stage_identity,
                                       "trained": trained, "decision": decision})

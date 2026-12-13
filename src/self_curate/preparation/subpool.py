@@ -340,13 +340,15 @@ def _largest_remainder(counts, target):
 
 def prepare(*, domain, input_paths, output, source, target_count=100000,
             dev_per_group=50, seed=42, tokenizers, benchmark_paths=(),
-            allow_shortfall=False, resume=False, batch_size=4096, char_test=False):
+            allow_shortfall=False, resume=False, batch_size=4096, char_test=False,
+            allow_single_tokenizer=False):
     source = dict(source)
     if type(target_count) is not int or target_count<1 or type(dev_per_group) is not int or dev_per_group<0:
         raise ValueError('Positive integer target and nonnegative development count required')
     if source.get("revision") in (None, "", "main"):
         raise ValueError("source revision must be pinned, not main")
-    if not char_test and len(tokenizers) != 3:
+    single_if = allow_single_tokenizer and domain == "if" and len(tokenizers) == 1
+    if not char_test and len(tokenizers) != 3 and not single_if:
         raise ValueError("formal admission requires exactly three real tokenizers")
     if char_test and not tokenizers:
         raise ValueError("provide at least one admission tokenizer")
@@ -628,12 +630,23 @@ def main(argv=None):
     q.add_argument("--resume", action="store_true")
     q.add_argument("--char-test", action="store_true",
                    help="explicit test-only character admission; never formal")
+    q.add_argument("--allow-single-tokenizer", action="store_true",
+                   help="old IF single-model engineering admission; one real tokenizer only")
+    q.add_argument("--source-repo")
+    q.add_argument("--source-revision")
+    q.add_argument("--source-url")
     args = p.parse_args(argv)
     if args.command == "source-lock":
         source_lock(args.output)
         print(args.output)
         return 0
-    source = OFFICIAL[args.domain]
+    if args.source_repo:
+        if not args.source_revision:
+            raise ValueError("--source-repo requires --source-revision")
+        source = {"repo": args.source_repo, "revision": args.source_revision,
+                  "url": args.source_url or "", "split": "train"}
+    else:
+        source = OFFICIAL[args.domain]
     expanded=[]
     for pattern in args.input:
         matches=glob.glob(pattern)
@@ -661,7 +674,8 @@ def main(argv=None):
                      source=source, target_count=args.target, dev_per_group=args.dev_per_group,
                      seed=args.seed, tokenizers=tokenizers, benchmark_paths=args.benchmark,
                      allow_shortfall=args.allow_shortfall, resume=args.resume,
-                     char_test=args.char_test)
+                     char_test=args.char_test,
+                     allow_single_tokenizer=args.allow_single_tokenizer)
     print(json.dumps({"accepted": result["accepted"], "dev": result["dev_count"],
                       "output": args.output}, ensure_ascii=False))
 

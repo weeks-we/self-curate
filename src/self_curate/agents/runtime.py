@@ -329,8 +329,15 @@ class RoleRuntime:
         with self._lock:
             self._check_ready()
             work = load_json(canonical_json(work))
-            history = self._histories[role].context(self._window)
+            # Staged work carries its own structured observations and round memory.
+            # Never replay nested raw requests from the audit log.
+            history = ([] if work.get("task_card_id") else
+                       self._histories[role].context(self._window))
+            compact_stage_work(work)
             system = self._prompts[role].render()
+            if work.get("task_card_id"):
+                from .stage_protocol import system_for
+                system = system_for(role)
             if self._context_policy is None:
                 payload = {
                     "schema": "role-work-v1",
@@ -346,20 +353,34 @@ class RoleRuntime:
                 decision = None
                 history = payload["history"]
             else:
-                payload, decision = pack_role_context(
-                    role=role,
-                    system_prompt=system,
-                    work=work,
-                    history=history,
-                    task_state=self.task_state(role),
-                    namespace=self.namespace(role),
-                    prompt_hash=self._prompts[role].prompt_hash,
-                    model_ref=self._model.to_dict(),
-                    session_id=self._session_id,
-                    context_policy=self._context_policy,
-                    counter=self._token_counter,
-                    tool_definitions=self._tool_definitions.get(role),
-                )
+                # Include preflight refusals, which occur before the normal role event.
+                def audit_pack(status, details):
+                    client = getattr(self._client, "inner", self._client)
+                    output = getattr(client, "output", None)
+                    if output is not None and work.get("task_card_id"):
+                        from self_curate.experiments.ordinary.common import event
+                        event(output, "context_pack", role=role, stage=work["task_card_id"],
+                              session=self._session_id, status=status, decision=details)
+
+                try:
+                    payload, decision = pack_role_context(
+                        role=role,
+                        system_prompt=system,
+                        work=work,
+                        history=history,
+                        task_state=self.task_state(role),
+                        namespace=self.namespace(role),
+                        prompt_hash=self._prompts[role].prompt_hash,
+                        model_ref=self._model.to_dict(),
+                        session_id=self._session_id,
+                        context_policy=self._context_policy,
+                        counter=self._token_counter,
+                        tool_definitions=self._tool_definitions.get(role),
+                    )
+                except ContractError as exc:
+                    audit_pack("blocked_before_http", exc.details)
+                    raise
+                audit_pack("packed", decision)
                 history = payload["history"]
             call_id = self._begin(
                 role,
@@ -398,6 +419,9 @@ class RoleRuntime:
                     else load_json(canonical_json(reply["content"]))
                 )
                 require(type(content) is dict, "Role response must be a JSON object")
+                if (work.get("task_card_id") and set(content) == {"answer"}
+                        and isinstance(content["answer"], dict)):
+                    content = content["answer"]
                 if validator is not None:
                     validator(content)
                 if usage.compute.wall_seconds is None:
@@ -848,3 +872,33 @@ class RoleRuntime:
                 ErrorCode.ARTIFACT_MISMATCH,
             )
         return runtime
+
+
+def compact_stage_work(work):
+    """Project the JSON copy sent to a role. Keep original evidence and call IDs."""
+    stage = work.get("task_card_id")
+    if stage == "inner_revision":
+        for event in work.get("history", []):
+            if isinstance(event, dict):
+                for key in ("event_hash", "model", "batch", "evidence_refs"):
+                    event.pop(key, None)
+    if stage not in {"inner_revision", "lexec_node_review", "leval_nice_validity",
+                     "leval_distribution", "leval_trace", "leval_evidence"}:
+        return
+    seen = {}
+    for item in work.get("observations", []):
+        if not isinstance(item, dict):
+            continue
+        for field in ("params", "request"):
+            for key, value in (item.get(field) or {}).items():
+                if key.endswith("_ref") and isinstance(value, dict) and value.get("artifact_id"):
+                    item[field][key] = value["artifact_id"]
+        if stage == "inner_revision":
+            continue
+        if "call" not in item or "observation" not in item:
+            continue
+        key = digest([item.get("tool"), item["observation"]])
+        if key in seen:
+            item["observation"] = {"same_result_as_call": seen[key]}
+        else:
+            seen[key] = item["call"]
