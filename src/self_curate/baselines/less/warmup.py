@@ -144,7 +144,17 @@ def run_warmup(
 
     class SaveAtSteps(Trainer):
         def _save_checkpoint(self, model, trial, *args, **kwargs):
-            super()._save_checkpoint(model, trial, *args, **kwargs)
+            import inspect
+
+            parent = super()._save_checkpoint
+            parameters = list(inspect.signature(parent).parameters.values())
+            if any(p.kind == p.VAR_POSITIONAL for p in parameters):
+                parent(model, trial, *args, **kwargs)
+            else:
+                positional = [p for p in parameters if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
+                extra_allowed = max(0, len(positional) - 2)
+                allowed_kwargs = {k: v for k, v in kwargs.items() if k in {p.name for p in parameters}}
+                parent(model, trial, *args[:extra_allowed], **allowed_kwargs)
             step = int(self.state.global_step)
             saved_steps.append(step)
             folder = Path(self.args.output_dir) / f"checkpoint-{step}"

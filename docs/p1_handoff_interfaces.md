@@ -107,3 +107,69 @@ Per-round Lopt policy and initial program are persisted in
 and `cache_identity`; a missing/all-zero skill or out-of-policy sample is a
 hard failure, not a zero value. Real tokenizers, weights and first scoring Adam
 are execution-site assets, not inferred by P1.
+
+
+## 2026-12-21 Strict-chain handoff delta
+
+?? skill_conditioned_v1 ?? bundle ????????????round-protocol-state.json ?? policy?policy_hash?initial_program?initial_program_hash ??????? branch_summary?attempt record ?? program/next_program?flow_path?lexec_path?leval_path?revision_link?? measurement/change_intent/changed_branches/citations/hash?? valid/candidate?Leval report ?? report_hash/scope_hash/skill_feedback????? provenance ? flow root/leval-skill-paths.json?????? compact findings ? slim table?no_trace ???????? ID??????????????SELF_CURATE_FAULT_NICE_AFTER_PUBLISH?SELF_CURATE_FAULT_AFTER_LEVAL?SELF_CURATE_FAULT_NICE_BEFORE_COMMIT?SELF_CURATE_FAULT_NICE_AFTER_STATE?SELF_CURATE_FAULT_BEFORE_DEV ????????????? refresh ????evidence ???NICE/Leval ??? history????????????????????????????? scope finding/???????????????????????????????????? skill_conditioned_v1???????????????????? 12 ? src ?????????? runs/ ???????????????????
+
+
+## 2026-12-21 Guided READ/DECIDE handoff delta
+
+`SELF_CURATE_GUIDED_STEPS=1` binds each role request to
+`guided-read-decide-v1`; the scheduler retains the existing stage cards,
+validators, `round-protocol-state.json`, flow v2 and best/publication
+contracts. READ/DECIDE steps add `guided_step` (schema `guided-step-v2`,
+evidence receipts, current errors/last_error/correction), actual token
+receipts (`estimator`/`estimate`/`exact=false` for char estimate), and
+per-step `<request-id>-guided-wire.json`. Durable guided state is under
+`roles/guided-state/<role>/<identity>.json`; restore re-executes read-only
+tools and refuses changed evidence/identity/state bytes. `operator_catalog`
+accepts optional `limit` for bounded complete catalog pagination.
+
+Server NICE evidence now requires `task_sources` for skill-conditioned
+reports; the formal evaluator and `NICEProductionProvider` bind actual frozen
+dev row IDs, and `_validate_nice_report` compares them with frozen
+`if_dev_rows` (test profile may fall back to `dev-selection.json`). Existing
+strict-chain roots and legacy protocols are not migrated or rewritten.
+
+## 2026-12-21 Guided followup delta
+
+Guided handoff now uses `guided-step-v3`: dynamic pending plans preserve
+required `representative_samples -> sample_path` order and continue correctly
+on fresh-process restore; reused observations require registered input/ref/
+scope/sample binding and proof is recomputed by the coordinator. Producer
+schema checks validate counts/rates/NICE cosine range/structured metric cells/
+complete operator definitions, and missing or invalid stage requirements raise
+structured `INVALID_EVIDENCE` before model HTTP. `guided_step` exposes
+coordinator-owned `allowed_actions` and `remaining_operator_lookups` matched
+to tool schemas and system prompt. COMMITTED checkpoints carry the full
+validated decision + hash; recovery validates stage schema and is idempotent
+with no new model/tool calls, while original failed-call cost is recorded once.
+Legacy v2 guided checkpoints and old delivery/final roots are not migrated or
+rewritten; server-side tokenizer/vLLM/GPU/grader validation remains pending.
+
+## 2026-12-21 Guided real-server acceptance delta
+
+`scripts/ordinary/guided_role_acceptance.py` is the one-command server entry
+(`run_acceptance` in `experiments/ordinary/guided_role_acceptance.py`) using
+`configs/ordinary/guided_acceptance.json` and explicit model profiles in
+`model_profiles.py`/`configs/ordinary/model_profiles.json`. It starts only its
+own vLLM process on the user-specified single GPU UUID (offline env, single-UUID
+`CUDA_VISIBLE_DEVICES`, validated final launch args, transparent loopback
+recording proxy), reuses the existing model/tokenizer and frozen server
+evidence read-only, reuses GuidedSteps/SmolSharedRoleClient/RoleRuntime/
+EvidenceToolbox/LiveToolbox/LevalSession/validators, and writes exclusively to
+a fresh independent output root. Old runs are fingerprinted and inspected
+read-only; legacy guided-step-v2 checkpoints are rejected on copies, never
+migrated or rewritten. Six minimal real-model cases, bounded requests/timeouts,
+failure classification (service_protocol_failure / output_format_failure /
+policy_content_rejection + coordinator_precondition_failure/timeout) and
+per-case raw HTTP/wire/tool/usage/timing evidence are defined in
+`docs/GUIDED_ROLE_ACCEPTANCE_ZH.md`; the post-acceptance complete short-test
+resume plan is kept separately in
+`docs/POST_ACCEPTANCE_SHORT_TEST_RESUME_ZH.md` and is never auto-started.
+Local CPU checks use fake tokenizers and retained synthetic evidence only; real
+Qwen3-4B/Llama/Mistral model behavior, target tokenizers, vLLM named
+tool_choice/parallel_tool_calls=false, GPU/VRAM, scoring assets and official
+graders remain server-unverified.

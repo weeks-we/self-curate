@@ -67,6 +67,9 @@ class SnapshotView(MetricView):
 
 
 from .common import read, sha, write
+from .training_consumption import (
+    manifest_hash_for, validate_training_consumption,
+)
 from .v1_experiment import V1Runner
 from self_curate.baselines.common import write_jsonl, read_jsonl
 from self_curate.baselines.errors import BaselineError, Codes
@@ -259,6 +262,12 @@ class BackendTrainer:
                 "V1 trainer needs the full model reference, not an identity string",
                 value=repr(model_ref),
             )
+        if (getattr(self.backend,'kind',None)=='real'
+                and isinstance(model_ref.get('model_ref'),dict)):
+            from self_curate.contracts.parsing import model_ref as parse_parent_ref
+            pinned_parent=parse_parent_ref(model_ref['model_ref'])
+            if pinned_parent.model_hash!=model_ref.get('identity'):
+                raise ValueError('Training parent identity differs from its pinned ModelRef before launch')
         if model_ref.get("adapter"):
             loaded_path = model_ref["adapter"]
         else:
@@ -271,10 +280,17 @@ class BackendTrainer:
         round_dir = Path(output) / f"round-{round_index}"
         round_dir.mkdir(parents=True, exist_ok=True)
         data = round_dir / "selected.jsonl"
-        order = list(training_order or ids)
+        if training_order is None:
+            order = list(ids)
+        else:
+            if not isinstance(training_order, (list, tuple)):
+                raise BaselineError(Codes.INTEGRITY, "training_order must be an explicit sequence")
+            order = list(training_order)
+        if not order:
+            raise BaselineError(Codes.INTEGRITY, "training_order may not be empty")
+        if len(order) != len(ids) or len(set(order)) != len(order) or set(order) != set(ids):
+            raise BaselineError(Codes.INTEGRITY, "Training order differs from selected IDs or repeats records")
         rows = [self.records[sample_id] for sample_id in order]
-        if len(order) != len(ids) or set(order) != set(ids):
-            raise BaselineError(Codes.INTEGRITY, "Training order differs from selected IDs")
         invocation = {"model": model_ref, "ids": list(ids), "order": order,
                       "rows": digest(rows), "config": digest(self.config), "batch": batch_manifest}
         request_path = round_dir / "v1-training-request.json"
@@ -322,6 +338,45 @@ class BackendTrainer:
         if resume and hasattr(self.backend, "prepare_training_resume"):
             self.backend.prepare_training_resume(job, self.config, round_dir)
         trained = self.backend.train(job, self.config, round_dir, resume=resume)
+        # The backend must return both the canonical order from materialized
+        # data and independent per-epoch/rank access evidence produced by the
+        # trainer/loader path.  Never copy the planned order into the receipt.
+        materialized_order = [row.get("id") for row in read_jsonl(data)]
+        if materialized_order != order:
+            raise BaselineError(Codes.INTEGRITY, "Materialized training data order changed")
+        try:
+            raw_evidence = validate_training_consumption(
+                trained, expected_order=materialized_order)
+        except ValueError as exc:
+            raise BaselineError(
+                Codes.INTEGRITY,
+                "Trainer lacks valid independent training-consumption evidence: " + str(exc)) from exc
+        consumption = dict(trained.get("training_consumption") or {})
+        if batch_manifest is not None:
+            if not isinstance(batch_manifest, dict):
+                raise BaselineError(Codes.INTEGRITY, "BatchManifest must be an object")
+            manifest_order = batch_manifest.get("training_order")
+            if list(manifest_order or []) != materialized_order:
+                raise BaselineError(
+                    Codes.INTEGRITY,
+                    "BatchManifest training_order differs from materialized training data")
+            batch_id = batch_manifest.get("batch_id")
+            manifest_digest = manifest_hash_for(batch_manifest)
+            if consumption.get("batch_id") not in (None, batch_id):
+                raise BaselineError(Codes.INTEGRITY, "Trainer consumption batch_id conflicts with BatchManifest")
+            if consumption.get("batch_manifest_hash") not in (None, manifest_digest):
+                raise BaselineError(Codes.INTEGRITY, "Trainer consumption manifest hash conflicts with BatchManifest")
+            consumption["batch_id"] = batch_id
+            consumption["batch_manifest_hash"] = manifest_digest
+            try:
+                validate_training_consumption(
+                    {**trained, "training_consumption": consumption},
+                    batch=batch_manifest,
+                    expected_order=materialized_order)
+            except ValueError as exc:
+                raise BaselineError(
+                    Codes.INTEGRITY,
+                    "Trainer consumption evidence does not bind the BatchManifest: " + str(exc)) from exc
         checkpoints = trained.get("epoch_checkpoints") or []
         if not checkpoints:
             raise BaselineError(Codes.INTEGRITY, "V1 training returned no checkpoint")
@@ -344,18 +399,50 @@ class BackendTrainer:
                 path=str(cost_file),
             )
         payload = read(cost_file)
+        lora = self.config["training"].get("parameterization") == "lora"
+        parent = model_ref.get("model_ref")
+        if lora or (model.get("parent_identity") and parent):
+            from self_curate.training.artifacts import checkpoint_fingerprint
+            checkpoint_fp = checkpoint_fingerprint(Path(model_path))[0]
+        if model.get("parent_identity") and parent:
+            from self_curate.contracts.parsing import model_ref as parse_model_ref
+            parent_ref = parse_model_ref(parent)
+            if parent_ref.model_hash != model_ref["identity"]:
+                raise ValueError("Training parent identity differs from its pinned ModelRef")
+            if model["parent_identity"] != model_ref["identity"]:
+                raise ValueError("Checkpoint belongs to another training parent")
+            updated = dict(parent)
+            if lora:
+                updated["adapter_hash"] = checkpoint_fp
+            else:
+                updated["weights_hash"] = checkpoint_fp
+            child_ref = parse_model_ref(updated)
+            # Keep the native checkpoint digest as provenance, not ModelRef identity.
+            # The original checkpoint/cost/publication files remain untouched.
+            model = dict(model, checkpoint_identity=model_hash,
+                         identity=child_ref.model_hash,
+                         model_hash=child_ref.model_hash,
+                         weights_hash=child_ref.weights_hash,
+                         adapter_hash=child_ref.adapter_hash,
+                         parameterization=child_ref.parameterization,
+                         model_ref=child_ref.to_dict())
+            model_hash = child_ref.model_hash
+        if lora:
+            adapter_fp = checkpoint_fp
         cost = payload.get("monetary_cost")
         gpu_hours = payload.get("gpu_hours")
         if gpu_hours is None:
             raise BaselineError(Codes.INVALID_SCORE, "V1 cost receipt has no gpu_hours")
         cost_hash = sha(cost_file)
         return {
+            "training_order": list(materialized_order),
+            "training_consumption": consumption,
             "batch_manifest_hash": sha(manifest_path) if batch_manifest is not None else None,
             "batch_manifest_path": str(manifest_path.resolve()) if batch_manifest is not None else None,
             "model_ref": {
                 **model, "identity": str(model_hash),
-                **({"weights_hash": model.get("base_identity") or model.get("weights_hash"),
-                    "adapter_hash": str(model_hash),
+                **({"weights_hash": (parent or {}).get("weights_hash") or model.get("weights_hash") or model.get("base_identity"),
+                    "adapter_hash": adapter_fp,
                     "parameterization": "lora"}
                    if self.config["training"].get("parameterization") == "lora"
                    else {}),

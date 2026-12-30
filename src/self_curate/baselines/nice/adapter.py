@@ -65,13 +65,78 @@ class NICESelector:
             )
         if diagnostics.get("mean") in (None, 0):
             raise BaselineError(Codes.BLOCKED_RESOURCE, "NICE target has no usable reward signal", diagnostics=diagnostics)
+        if not self.checkpoints:
+            raise BaselineError(Codes.INVALID_CONFIG, "NICE needs at least one warmup checkpoint")
         if len(self.checkpoints) != len(self.checkpoint_weights):
             raise BaselineError(Codes.INVALID_CONFIG, "One weight per checkpoint is required")
+        group_signature = None
+        width = None
         for checkpoint in self.checkpoints:
             if checkpoint not in self.training_features or checkpoint not in self.dev_features:
                 raise BaselineError(Codes.BLOCKED_RESOURCE, "Missing NICE gradient features", checkpoint=checkpoint)
-            if np.asarray(self.training_features[checkpoint]).shape[0] != len(pool.ids):
-                raise BaselineError(Codes.STALE_CACHE, "Training features are not aligned to the pool", checkpoint=checkpoint)
+            matrix = np.asarray(self.training_features[checkpoint])
+            if matrix.ndim != 2 or matrix.shape[0] != len(pool.ids):
+                raise BaselineError(
+                    Codes.STALE_CACHE,
+                    "Training features are not aligned to the pool",
+                    checkpoint=checkpoint,
+                    shape=list(matrix.shape),
+                    pool=len(pool.ids),
+                )
+            if width is None:
+                width = int(matrix.shape[1])
+            elif int(matrix.shape[1]) != width:
+                raise BaselineError(
+                    Codes.STALE_CACHE,
+                    "NICE training feature widths differ across checkpoints",
+                    checkpoint=checkpoint,
+                    width=int(matrix.shape[1]),
+                    expected=width,
+                )
+            blocks = self.dev_features[checkpoint]
+            if not isinstance(blocks, dict) or not blocks:
+                raise BaselineError(
+                    Codes.BLOCKED_RESOURCE,
+                    "NICE development feature groups are missing",
+                    checkpoint=checkpoint,
+                )
+            signature = tuple(sorted(blocks))
+            if group_signature is None:
+                group_signature = signature
+            elif signature != group_signature:
+                raise BaselineError(
+                    Codes.STALE_CACHE,
+                    "NICE development feature groups differ across checkpoints",
+                    checkpoint=checkpoint,
+                    groups=list(signature),
+                    expected=list(group_signature),
+                )
+            for group in signature:
+                block = np.asarray(blocks[group])
+                if block.ndim != 2 or block.shape[0] < 1 or block.shape[1] < 1:
+                    raise BaselineError(
+                        Codes.INVALID_SCORE,
+                        "NICE dev feature block must be a nonempty 2D matrix",
+                        checkpoint=checkpoint,
+                        group=group,
+                        shape=list(block.shape),
+                    )
+                if int(block.shape[1]) != width:
+                    raise BaselineError(
+                        Codes.STALE_CACHE,
+                        "NICE development feature width differs from training features",
+                        checkpoint=checkpoint,
+                        group=group,
+                        width=int(block.shape[1]),
+                        expected=width,
+                    )
+        unexpected = sorted(set(self.training_features) - set(self.checkpoints))
+        if unexpected:
+            raise BaselineError(
+                Codes.STALE_CACHE,
+                "NICE training features contain checkpoints outside the configured list",
+                checkpoints=unexpected,
+            )
 
     def prepare(self, ctx):
         return None

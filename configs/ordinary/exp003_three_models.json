@@ -8,7 +8,7 @@
       "revision": "1cfa9a7208912126459214e8b04321603b3df60c",
       "family": "qwen3",
       "thinking": false,
-      "tool_parser": "qwen3_xml"
+      "tool_parser": "hermes"
     },
     "llama8b": {
       "hf": "meta-llama/Llama-3.1-8B-Instruct",

@@ -469,7 +469,8 @@ def _verify_preparation(
     fields(outcome, ("selection", "error"))
     selection, error = None, None
     try:
-        selection = execute_program(program, context, step_callback=step_callback)
+        # Integrity replay must never dispatch a live role or charge its tools.
+        selection = execute_program(program, context)
     except ContractError as exc:
         error = exc.to_dict()
     require(

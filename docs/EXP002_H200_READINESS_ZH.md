@@ -1,0 +1,19 @@
+# EXP002 8×H200 准备、合并标签消费者、恢复优化与调度（2026-12-29/30）
+
+本轮依据 `docs/HANDOFF_DS_EXP002_H200_20261229_ZH.md` 完成本地 CPU 实现与验收，产物在 `runs/exp002-h200-readiness29/`。未运行真实 GPU、真实模型/tokenizer、真实 SAE 权重、容器、付费 API 或正式实验；旧两轮证据只读保留。
+
+## 实际代码/配置变更
+
+- **Baseline 消费者**：`experiments/ordinary/exp002_formal.py` 修复 `_build_baseline_config` 在定义 `cfg_method` 前访问它的问题；UDS job 顶层补齐 `epochs`；Superfiltering/GIP-SC 的 dataset-scoped selection key 现在包含 producer identity（scorer revision/model/template/threshold/规则或 encoder/algorithm/input_view 等），因此同池同 scorer/template/规则可跨三模型复用一次，规则/编码器变化不会误命中旧缓存。CPU 合成检查验证：Superfiltering 三模型共享选集只调用一次 CLI（原始调用日志 `superfiltering_cli_calls.jsonl`）；Length 单模型真实 synthetic asset→selection→consumption→training→receipt 链及跨模型资产拒绝；LESS/NICE 纯 numpy 消费者使用缓存特征、零 optimizer step、目标 dev 变化改变选集、缺失 Adam 状态/零奖励拒绝；UDS 在线消费无静态 exact-K；GIP 缺 vector manifest 仅阻断 GIP；AutoSelection 保持专用 `run-autoselection --engine upstream` 命令、无 mock 回退，API 未批准/缺资产阻断。
+- **合并标签消费者**：新增 `experiments/ordinary/exp002_merged_labels.py`（`exp002-coding8-if6-v1` 显式 opt-in）。验证 bundle manifest/file bytes/SHA、merge config/source taxonomy 哈希、skills.json 版本与定义、labels 行 identity/`original_skills`→映射去重/status/`training_eligible`/provenance；按 `id+content_hash+source+context_hash` 与池连接（不按行号）；保留 needs_review/empty/exclusions；IF `task_*` 作为独立维度默认排除仅有任务标签的原空约束行（显式 opt-in 时也保持 selection_eligible=false）；生成同版本 skill catalog/prompt skill table/dev plan/audit/manifest；`labels_apply.py` 显式拒绝 merged bundle（legacy `ordinary-skills-v2` 保持原义）；`framework_prepare.py` 校验 rows 与 skill catalog 单一版本。CPU 合成包覆盖正例及版本/域/篡改/重复 ID/identity/skill 映射/不完整包/legacy 消费负例。
+- **资产复用 DAG**：`ASSET_REUSE_DAG.json` 以 producer identity 描述模型/tokenizer/template、数据快照、Coding8/IF6/Math 标签、split、EXP001 Initial/Random/Full、共享 GPT-2 分数、逐模型 Length、共享 warmup/Adam/gradients、NICE target、encoder/vector、逐模型 SAE/MONA、grader/runtime、API policy；每项含完整发布 marker、单 producer 锁、失败仅阻断受影响消费者。
+- **恢复性能/心跳/搜索反馈**：新增 `experiments/ordinary/resume_perf.py`（进程内 `RecoveryIoCache`：首次完整读取/解析/哈希后在同一恢复进程内复用；新进程重新从磁盘验证；显式 `verify_unchanged` 可检测变化；无持久 operator index）并接入 `v3_production.py`/`v3_experiment.py` 的 state/refresh/flow/report/lexec/nice/audit/session 读取与 `_saved_trained_receipts`。新增 `StageHeartbeat`：阶段立即写 start 日志、按约 30 秒（环境变量可调）写真实心跳（阶段/完成量/总量/耗时/缓存命中，不伪造 ETA），异常/中断停止线程；v3 recovery 阶段接入 startup/profile、saved evidence、scoring precheck、runner load、accepted asset recovery、initial dev/policy reuse。`RESUME_PERFORMANCE.json` 给出同一合成输入修改前后物理读取/解析/哈希次数与墙钟；合成本机热盘墙钟接近（约 0.57s vs 0.60s，波动），但读取字节量约 27.3MB→9.3MB、物理读 497→365、JSON 解析 489→364、哈希计算 6→3，结果一致；真实大卡 32.8GB/7.8GB 恢复和 D 态场景仍待实测。搜索反馈：保留 NOOP/格式耗尽停止并保留已评估历史最佳、infeasible/不足 10% turnover 有界修复、无可行最佳明确 `blocked_no_feasible_batch`；`_bounded_lopt_revision` 只吞精确 correction-exhausted 原因，证据/身份错误继续抛出。
+- **8×H200 调度**：新增 `experiments/ordinary/h200_orchestrator.py`，实现显式 8 卡 UUID 站点 probe 校验（不预设 H200 显存/带宽/吞吐）、候选拓扑 `2×4`（两条不相交 4 卡 lane）与 `1×8`、global batch32 几何不变量（`micro×accum×dp_world=32`，拒绝未验收 TP、拒绝 1/2/3 卡正式训练宽度）、显式 UUID 租约互斥/端口组/进程归属、DAG 任务队列（CPU 资产→训练→评测→汇总）、共享资产单 producer、预算/显存不足排队、取消释放与孤儿清理仅限自有子进程、短测选择规则与 OOM 仅回退已验证拓扑（不改配方/不重跑完成任务）。CPU 仿真覆盖 2×4 与 1×8、互斥、共享一次、分支串行、blocked 隔离、GPU 秒/墙钟统计口径、消耗顺序校验和取消/孤儿边界；`H200_SCHEDULER_PLAN.json` 不写具体真实 GPU UUID/吞吐。真实 probe/短测/吞吐仍待站点。
+
+## 验收状态分层
+
+- 静态/CPU 合成/loopback/新 OS 进程恢复：已执行，详见 `results.json`、`commands.json`、`logs/`、`evidence/`、`independent_results.json`。
+- 真实站点：未执行（8 卡 probe/短测、真实池/标签 ZIP/EXP001 回执、真实 tokenizer/vLLM、GPT-2 全量打分、warmup/Adam/trak、ModernBERT vectors、SAE 权重/loader/hook/特征/MONA、API 审批与能力探针、GPU 训练/评测、真实恢复 profiling）。
+- 正式研究结果：不可报告。消融/动态范围仍待用户确定；Claude deferred；API 未批准，无付费调用。
+
+执行站按 `runs/exp002-h200-readiness29/HANDOFF_SERVER_CODEX_ZH.md` 执行；旧 LoRA 续跑独立按 `runs/exp002-h200-readiness29/LORA_RESUME_ZH.md` 与 lora 上传清单，不混入 H200 full-SFT 配置。旧 17/40/67 文件清单均不代表本轮快照，本轮使用 `upload_manifest_h200`/`upload_manifest_lora` 及 SHA256。

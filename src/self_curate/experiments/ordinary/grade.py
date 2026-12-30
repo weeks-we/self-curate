@@ -40,14 +40,13 @@ def math_grade(reference,answer,*,timeout_seconds=5):
 
 
 def if_grade(key,task,answers,grader_root):
-    from .benchmarks import decode
+    from .benchmarks import multi_if_constraints
     if key=='multi_if':
         sys.path.insert(0,str(grader_root))
         metrics=module(Path(grader_root)/'metrics.py','ordinary_multi_if_metrics')
         values=[]
         for i,answer in enumerate(answers,1):
-            ids=decode(task['raw'][f'turn_{i}_instruction_id_list'])
-            kwargs=[decode(x) for x in decode(task['raw'][f'turn_{i}_kwargs'])]
+            ids, kwargs = multi_if_constraints(task['raw'], i)
             strict=metrics.gen_acc_strict({'response':answer,'instruction_id_list':ids,'kwargs':kwargs})
             loose=metrics.gen_acc_loose({'response':answer,'instruction_id_list':ids,'kwargs':kwargs})
             values.append({'strict':all(strict['follow_instruction_list']),
@@ -154,81 +153,219 @@ def lcb_parallel(tasks,predictions,grader_root):
     return output
 
 
+def _read_json_safe(path, default=None):
+    try:
+        return read(path)
+    except Exception:
+        return default
+
+
+def _write_part(cache_dir, name, body):
+    body = {**body, 'part_hash': digest({k: v for k, v in body.items() if k != 'part_hash'})}
+    write(Path(cache_dir) / name, body)
+    return body
+
+
+def _part_valid(path, expected_key, expected_ids):
+    if not Path(path).is_file():
+        return None
+    body = _read_json_safe(path)
+    if not isinstance(body, dict) or body.get('schema') != 'grading-part-v1':
+        return None
+    if body.get('part_hash') != digest({k: v for k, v in body.items() if k != 'part_hash'}):
+        return None
+    if body.get('identity_key') != expected_key:
+        return None
+    results = body.get('results')
+    if not isinstance(results, list) or sorted(r.get('id') for r in results) != sorted(expected_ids):
+        return None
+    return body
+
+
+def _prediction_digest(predictions, task):
+    p = Path(predictions) / (digest(task['id']) + '.json')
+    if not p.is_file():
+        return None
+    from .common import sha as _sha
+    return _sha(p)
+
+
 def grade(key,tasks_file,predictions,output,*,grader_root=None,evalplus_data=None):
     tasks=list(rows(tasks_file))
     predictions=Path(predictions)
     if key in ('livecodebench','humaneval_plus','mbpp_plus','bigcodebench','taco_dev'):
         if not Path('/.dockerenv').exists() or os.environ.get('SELF_CURATE_GRADER_SANDBOX')!='1':
             raise ValueError('Generated code requires the isolated, network-disabled grader container')
-    results=[]
     for task in tasks:
         prediction=read(predictions/(digest(task['id'])+'.json'))
         if prediction.get('proxy_test') or prediction.get('task_id')!=task['id']:
             raise ValueError('Proxy or mismatched prediction cannot enter formal metrics')
-    if key=='livecodebench':
-        results=lcb_parallel(tasks,predictions,grader_root)
-    elif key=='bigcodebench':
-        results=bcb_grade(tasks,predictions,output)
-    elif key in ('humaneval_plus','mbpp_plus'):
-        if not evalplus_data:
-            raise ValueError('Pinned complete EvalPlus data path required')
-        os.environ['HUMANEVAL_OVERRIDE_PATH' if key=='humaneval_plus' else 'MBPP_OVERRIDE_PATH']=str(evalplus_data)
-        from evalplus.evaluate import evaluate
-        from .common import jsonl
-        samples=Path(output).parent/'evalplus-samples.jsonl'
-        jsonl(samples,({'task_id':task['raw']['task_id'],
-                        'solution':code(read(predictions/(digest(task['id'])+'.json'))['answers'][0])} for task in tasks))
-        native=Path(output).parent/'evalplus-native.json'
-        evaluate(dataset='humaneval' if key=='humaneval_plus' else 'mbpp',samples=str(samples),parallel=8,output_file=str(native))
-        result=read(native)
-        for task in tasks:
-            item=result['eval'][task['raw']['task_id']][0]
-            results.append({'id':task['id'],'correct':item['base_status']=='pass' and item['plus_status']=='pass'})
-    else:
-        for task in tasks:
-            prediction=read(predictions/(digest(task['id'])+'.json'))
-            if prediction.get('proxy_test'):
-                raise ValueError('Proxy API generations cannot enter formal benchmark results')
-            answers=prediction['answers']
-            if key=='ifscale':
-                from .ifscale import grade as ifscale_grade
-                value=ifscale_grade(task,answers[0],grader_root)
-            elif key in ('ifeval','ifbench','multi_if'):
-                value=if_grade(key,task,answers,grader_root)
-            elif key=='taco_dev':
-                from .taco_grade import check
-                value=check(task,code(answers[0]),grader_root)
-            elif key=='livecodebench':
-                sys.path.insert(0,str(grader_root))
-                from lcb_runner.evaluation.compute_code_generation_metrics import check_correctness
-                if key=='livecodebench':
-                    from lcb_runner.benchmarks.code_generation import CodeGenerationProblem
-                    problem=CodeGenerationProblem(**task['raw'])
-                    sample=problem.get_evaluation_sample()
+    from self_curate.experiments.ordinary.observability import progress as _progress
+    progress_task = _progress("benchmark ????", len(tasks), unit="?", skipped=0)
+    output = Path(output)
+    cache_dir = output.parent / ('grading-parts-' + output.stem)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    grader_identity = {'benchmark': key,
+                       'grader_root': str(Path(grader_root).resolve()) if grader_root else None,
+                       'evalplus_data': str(Path(evalplus_data).resolve()) if evalplus_data else None}
+    results = []
+    failures = []
+    reused_parts = 0
+    completed_parts = 0
+
+    def _task_identity(task):
+        return digest({**grader_identity, 'task_id': task['id'], 'task': task,
+                       'prediction_sha256': _prediction_digest(predictions, task)})
+
+    def _save_partial():
+        body = {
+            'schema': 'grading-partial-v1',
+            'benchmark': key,
+            'tasks_total': len(tasks),
+            'completed_count': len(results),
+            'failed_count': len(failures),
+            'results': sorted(results, key=lambda r: str(r.get('id'))),
+            'failures': failures,
+            'complete': not failures and len(results) == len(tasks),
+            'note': 'Partial grading is never a complete benchmark score; resume reuses only content-bound completed parts.',
+        }
+        _write_part(cache_dir, 'partial-state.json', body)
+
+    if key in ('livecodebench','bigcodebench','humaneval_plus','mbpp_plus'):
+        shard_size = int(os.environ.get('SELF_CURATE_GRADER_SHARD_SIZE', '32'))
+        if shard_size < 1:
+            raise ValueError('SELF_CURATE_GRADER_SHARD_SIZE must be positive')
+        for shard_index in range(0, len(tasks), shard_size):
+            shard = tasks[shard_index:shard_index + shard_size]
+            shard_key = digest({**grader_identity,
+                                'tasks': [{'task': t, 'prediction_sha256': _prediction_digest(predictions, t)} for t in shard]})
+            part_name = 'shard-' + digest(shard_key)[:16] + '.json'
+            cached = _part_valid(cache_dir / part_name, shard_key, [t['id'] for t in shard])
+            if cached is not None:
+                results.extend(cached['results']); reused_parts += 1
+                progress_task.advance_to(len(results))
+                continue
+            try:
+                if key == 'livecodebench':
+                    shard_results = lcb_parallel(shard, predictions, grader_root)
+                elif key == 'bigcodebench':
+                    shard_results = bcb_grade(shard, predictions, output.parent / ('bcb-shard-' + shard_key[:10]))
                 else:
-                    sample={'input_output':json.dumps(task['raw']['tests'])}
-                test_results,metadata=check_correctness(sample,code(answers[0]),timeout=6,debug=False)
-                if metadata.get('error_code')==-5:
-                    raise RuntimeError('Official grader infrastructure failed: '+str(metadata))
-                value={'correct':bool(test_results) and all(x is True or x==1 for x in test_results),
-                       'tests':[bool(x is True or x==1) for x in test_results],'metadata':metadata}
-            elif key=='olympiad':
-                judger=module(Path(grader_root)/'inference/code/math_judger.py','ordinary_olympiad_judger').MathJudger()
-                reference=task['reference']
-                gold=','.join(reference) if isinstance(reference,list) else str(reference)
-                precision=task['raw'].get('error')
-                if precision is None or precision=='':
-                    precision=1e-8
-                elif isinstance(precision,str):
-                    precision=float(precision)
-                value={'correct':bool(judger.judge(gold,answers[0],precision=precision))}
-            else:
-                value=math_grade(task['reference'],answers[0])
-            results.append({'id':task['id'],**value})
-    if len(results)!=len(tasks) or not tasks:
+                    if not evalplus_data:
+                        raise ValueError('Pinned complete EvalPlus data path required')
+                    os.environ['HUMANEVAL_OVERRIDE_PATH' if key == 'humaneval_plus' else 'MBPP_OVERRIDE_PATH'] = str(evalplus_data)
+                    from evalplus.evaluate import evaluate
+                    from .common import jsonl
+                    shard_out = output.parent / ('evalplus-shard-' + shard_key[:10])
+                    shard_out.mkdir(parents=True, exist_ok=True)
+                    samples = shard_out / 'evalplus-samples.jsonl'
+                    jsonl(samples, ({'task_id': t['raw']['task_id'],
+                                     'solution': code(read(predictions / (digest(t['id']) + '.json'))['answers'][0])}
+                                    for t in shard))
+                    native = shard_out / 'evalplus-native.json'
+                    evaluate(dataset='humaneval' if key == 'humaneval_plus' else 'mbpp',
+                             samples=str(samples), parallel=8, output_file=str(native))
+                    result = read(native)
+                    shard_results = []
+                    for t in shard:
+                        item = result['eval'][t['raw']['task_id']][0]
+                        shard_results.append({'id': t['id'],
+                                              'correct': item['base_status'] == 'pass' and item['plus_status'] == 'pass'})
+                _write_part(cache_dir, part_name, {
+                    'schema': 'grading-part-v1', 'identity_key': shard_key,
+                    'benchmark': key, 'task_ids': [t['id'] for t in shard],
+                    'results': shard_results, 'complete': True})
+                results.extend(shard_results); completed_parts += 1
+                progress_task.advance_to(len(results))
+            except Exception as exc:
+                failures.append({'shard': shard_index // shard_size,
+                                 'task_ids': [t['id'] for t in shard],
+                                 'error_type': type(exc).__name__, 'error': str(exc)[:1000],
+                                 'status': 'failed', 'resumable': True})
+                _save_partial()
+                continue
+        if len(results) != len(tasks) or failures:
+            if not failures:
+                failures.append({'error_type': 'IncompleteShards', 'error': 'some task shards missing',
+                                 'status': 'failed', 'resumable': True})
+            _save_partial()
+            progress_task.finish('failed')
+            raise RuntimeError('Grading incomplete for ' + key + ': completed=' + str(len(results)) +
+                               '/' + str(len(tasks)) + ' failed_shards=' + str(len(failures)) +
+                               '; completed parts are durable and will be reused on resume; partial result is not a formal score')
+    else:
+        from self_curate.experiments.ordinary.observability import progress as _task_progress
+        for task in tasks:
+            ident = _task_identity(task)
+            part_name = 'task-' + ident[:24] + '.json'
+            cached = _part_valid(cache_dir / part_name, ident, [task['id']])
+            if cached is not None:
+                results.append(cached['results'][0]); reused_parts += 1; progress_task.advance(); continue
+            try:
+                prediction = read(predictions / (digest(task['id']) + '.json'))
+                if prediction.get('proxy_test'):
+                    raise ValueError('Proxy API generations cannot enter formal benchmark results')
+                answers = prediction['answers']
+                if key == 'ifscale':
+                    from .ifscale import grade as ifscale_grade
+                    value = ifscale_grade(task, answers[0], grader_root)
+                elif key in ('ifeval','ifbench','multi_if'):
+                    value = if_grade(key, task, answers, grader_root)
+                elif key == 'taco_dev':
+                    from .taco_grade import check
+                    value = check(task, code(answers[0]), grader_root)
+                elif key == 'olympiad':
+                    judger = module(Path(grader_root) / 'inference/code/math_judger.py', 'ordinary_olympiad_judger').MathJudger()
+                    reference = task['reference']
+                    gold = ','.join(reference) if isinstance(reference, list) else str(reference)
+                    precision = task['raw'].get('error')
+                    if precision is None or precision == '':
+                        precision = 1e-8
+                    elif isinstance(precision, str):
+                        precision = float(precision)
+                    value = {'correct': bool(judger.judge(gold, answers[0], precision=precision))}
+                else:
+                    value = math_grade(task['reference'], answers[0])
+                row = {'id': task['id'], **value}
+                _write_part(cache_dir, part_name, {
+                    'schema': 'grading-part-v1', 'identity_key': ident,
+                    'benchmark': key, 'task_ids': [task['id']],
+                    'results': [row], 'complete': True})
+                results.append(row); completed_parts += 1
+                progress_task.advance()
+            except Exception as exc:
+                failures.append({'task_id': task['id'], 'error_type': type(exc).__name__,
+                                 'error': str(exc)[:1000], 'status': 'failed', 'resumable': True})
+                _save_partial()
+                progress_task.advance(status='failed')
+                continue
+        if failures or len(results) != len(tasks):
+            _save_partial()
+            progress_task.finish('failed')
+            raise RuntimeError('Grading incomplete for ' + key + ': completed=' + str(len(results)) +
+                               '/' + str(len(tasks)) + ' failed_tasks=' + str(len(failures)) +
+                               '; completed task parts are durable and will be reused on resume; partial result is not a formal score')
+    if len(results) != len(tasks) or not tasks:
+        progress_task.finish("failed")
         raise ValueError('Incomplete grading')
-    summary=summarize(key,results)
-    write(output,summary)
+    progress_task.finish("completed")
+    summary = summarize(key, results)
+    summary['grading_partial_reuse'] = {
+        'schema': 'grading-reuse-summary-v1',
+        'reused_parts': reused_parts,
+        'newly_completed_parts': completed_parts,
+        'unique_results': len(results),
+        'failure_count': 0,
+        'part_cache_dir': str(cache_dir.resolve()),
+        'note': 'completed task/shard parts reused by content identity; no duplicate successful samples or double grading',
+    }
+    write(output, summary)
+    # Mark final publication explicitly after all parts complete.
+    write(cache_dir / 'complete.json', {
+        'schema': 'grading-complete-v1', 'benchmark': key,
+        'output': str(output.resolve()), 'output_sha256': __import__('self_curate.experiments.ordinary.common', fromlist=['sha']).sha(output),
+        'results': len(results), 'reused_parts': reused_parts, 'newly_completed_parts': completed_parts,
+        'complete': True})
     return summary
 
 

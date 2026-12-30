@@ -5,6 +5,10 @@ from .common import rows,read,write,jsonl,sha,digest
 
 
 def apply_labels(pool,annotations,output):
+    # Merged Coding8/IF6 bundles use a different version, skill catalog and
+    # source/context binding.  Refuse them explicitly instead of misreading.
+    from .exp002_merged_labels import legacy_guard
+    legacy_guard(annotations)
     root=Path(output)
     if root.exists():raise FileExistsError('Labeled assets are immutable')
     source=Path(pool)/'pool.jsonl';manifest=read(Path(pool)/'manifest.json')

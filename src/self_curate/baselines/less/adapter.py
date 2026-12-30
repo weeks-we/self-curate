@@ -92,21 +92,77 @@ class LESSSelector:
                 declared=declared,
                 requested=self.feature_normalization,
             )
+        expected = len(pool.ids)
+        group_signature = None
+        width = None
         for checkpoint in self.checkpoints:
             if checkpoint not in self.training_features:
                 raise BaselineError(Codes.BLOCKED_RESOURCE, "Missing training features", checkpoint=checkpoint)
             if checkpoint not in self.dev_features:
                 raise BaselineError(Codes.BLOCKED_RESOURCE, "Missing development features", checkpoint=checkpoint)
-        expected = len(pool.ids)
-        for checkpoint, matrix in self.training_features.items():
-            if np.asarray(matrix).shape[0] != expected:
+            matrix = np.asarray(self.training_features[checkpoint])
+            if matrix.ndim != 2 or matrix.shape[0] != expected:
                 raise BaselineError(
                     Codes.STALE_CACHE,
                     "Training features are not aligned to the current pool",
                     checkpoint=checkpoint,
-                    rows=int(np.asarray(matrix).shape[0]),
+                    shape=list(matrix.shape),
                     pool=expected,
                 )
+            if width is None:
+                width = int(matrix.shape[1])
+            elif int(matrix.shape[1]) != width:
+                raise BaselineError(
+                    Codes.STALE_CACHE,
+                    "Training feature widths differ across checkpoints",
+                    checkpoint=checkpoint,
+                    width=int(matrix.shape[1]),
+                    expected=width,
+                )
+            blocks = self.dev_features[checkpoint]
+            if not isinstance(blocks, dict) or not blocks:
+                raise BaselineError(
+                    Codes.BLOCKED_RESOURCE,
+                    "Development feature groups are missing",
+                    checkpoint=checkpoint,
+                )
+            signature = tuple(sorted(blocks))
+            if group_signature is None:
+                group_signature = signature
+            elif signature != group_signature:
+                raise BaselineError(
+                    Codes.STALE_CACHE,
+                    "Development feature groups differ across checkpoints",
+                    checkpoint=checkpoint,
+                    groups=list(signature),
+                    expected=list(group_signature),
+                )
+            for group in signature:
+                block = np.asarray(blocks[group])
+                if block.ndim != 2 or block.shape[0] < 1 or block.shape[1] < 1:
+                    raise BaselineError(
+                        Codes.INVALID_SCORE,
+                        "Dev feature block must be a nonempty 2D matrix",
+                        checkpoint=checkpoint,
+                        group=group,
+                        shape=list(block.shape),
+                    )
+                if int(block.shape[1]) != width:
+                    raise BaselineError(
+                        Codes.STALE_CACHE,
+                        "Development feature width differs from training features",
+                        checkpoint=checkpoint,
+                        group=group,
+                        width=int(block.shape[1]),
+                        expected=width,
+                    )
+        unexpected = sorted(set(self.training_features) - set(self.checkpoints))
+        if unexpected:
+            raise BaselineError(
+                Codes.STALE_CACHE,
+                "Training features contain checkpoints outside the configured list",
+                checkpoints=unexpected,
+            )
 
     def prepare(self, ctx):
         return None

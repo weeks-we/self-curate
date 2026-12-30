@@ -30,6 +30,17 @@ from .context import ContextPolicy, char_token_counter, pack_role_context, tool_
 from .history import RoleHistory
 from .client import SharedModelClient
 from .scope import RoleScope, parse_role_scope, infer_scope
+from self_curate.experiments.ordinary.observability import (
+    current_observer, role_trace,
+)
+
+
+def _safe_observe(function, *args, **kwargs):
+    """Output-only hooks must never change workflow behavior."""
+    try:
+        return function(*args, **kwargs)
+    except Exception:
+        return None
 
 TOOL_NAMES = {
     "lexec": ("execute_selection",),
@@ -85,6 +96,7 @@ class RoleRuntime:
         token_counter=None,
         context_policy=None,
         tool_definitions=None,
+        guided_forms=None,
     ):
         require(isinstance(model, ModelRef), "Expected pinned ModelRef")
         text(session_id, "session_id")
@@ -146,6 +158,10 @@ class RoleRuntime:
         self._tool_definitions = {
             role: list((tool_definitions or {}).get(role) or ()) for role in ROLES
         }
+        if guided_forms is not None:
+            from .knowledge_forms import normalize_guided_forms_config
+            guided_forms = normalize_guided_forms_config(guided_forms, source="runtime guided_forms")
+        self._guided_forms = guided_forms
         self._tool_names = {
             role: tuple(TOOL_NAMES[role]) + tuple((tool_names or {}).get(role, ()))
             for role in ROLES
@@ -321,11 +337,70 @@ class RoleRuntime:
             }
         )
 
+    def _guided_wire_account(self):
+        from .smol_client import SmolSharedRoleClient
+        from .context import TokenAccount
+        owner = getattr(self._client, "wire_budget_owner", None)
+        if owner is None:
+            owner = getattr(self._client, "inner", self._client)
+        account = getattr(owner, "token_account", None)
+        policy = self._context_policy
+        if (policy is not None and isinstance(owner, SmolSharedRoleClient)
+                and isinstance(account, TokenAccount)
+                and account.limit <= policy.limit
+                and account.output_reserve >= policy.output_reserve
+                and account.margin_tokens >= policy.margin_tokens):
+            return account
+        return None
+
+    def require_guided_wire_budget(self):
+        """Check the actual sender's guard before expensive producer stages."""
+        account = self._guided_wire_account()
+        if account is None:
+            raise ContractError(ErrorCode.INVALID_CONFIG,
+                                "Guided role client lacks a compatible per-request TokenAccount")
+        return {"accounting": "per_guided_request", "limit": account.limit,
+                "output_reserve": account.output_reserve,
+                "margin_tokens": account.margin_tokens}
+
     def generate(self, role, work, *, timeout_seconds=30, validator=None):
+        import os
         require(role in ROLES, "Unknown role")
         finite(timeout_seconds, "timeout_seconds", 0)
         require(timeout_seconds > 0, "Timeout must be positive")
         require(type(work) is dict, "Role work must be JSON object")
+        from .knowledge_forms import (
+            resolve_guided_config_for_work, GUIDED_FORMS_PROTOCOL,
+            KNOWLEDGE_FORMS_VERSION,
+        )
+        form_config = resolve_guided_config_for_work(
+            work, explicit_config=self._guided_forms, environ=os.environ)
+        if form_config and form_config.get("enabled"):
+            existing = work.get("interaction_protocol")
+            if existing not in (None, GUIDED_FORMS_PROTOCOL):
+                raise ValueError("Guided forms cannot relabel work protocol " + str(existing))
+            work = {**work, "interaction_protocol": GUIDED_FORMS_PROTOCOL,
+                    "knowledge_forms_version": KNOWLEDGE_FORMS_VERSION}
+            if work.get("domain") is None and form_config.get("domain"):
+                work["domain"] = form_config["domain"]
+            if work.get("guided_policy") is None:
+                from .guided_steps import DEFAULT_GUIDED_POLICY
+                work["guided_policy"] = dict(DEFAULT_GUIDED_POLICY)
+            if form_config.get("policy") is not None:
+                from .guided_steps import normalize_guided_policy
+                normalized_policy = normalize_guided_policy(work["guided_policy"])
+                if normalized_policy != form_config["policy"]:
+                    raise ValueError("Role work guided_policy differs from explicit guided forms config")
+                work["guided_policy"] = normalized_policy
+        elif os.environ.get("SELF_CURATE_GUIDED_STEPS") == "1":
+            from .guided_steps import DEFAULT_GUIDED_POLICY, GUIDED_PROTOCOL
+            existing = work.get("interaction_protocol")
+            if existing not in (None, GUIDED_PROTOCOL):
+                raise ValueError("Guided interaction cannot relabel work protocol " + str(existing))
+            work = {**work, "interaction_protocol": GUIDED_PROTOCOL}
+            work.setdefault("guided_policy", dict(DEFAULT_GUIDED_POLICY))
+        elif work.get("interaction_protocol") == "guided-read-decide-v1":
+            raise ValueError("Guided work requires SELF_CURATE_GUIDED_STEPS=1")
         with self._lock:
             self._check_ready()
             work = load_json(canonical_json(work))
@@ -338,7 +413,14 @@ class RoleRuntime:
             if work.get("task_card_id"):
                 from .stage_protocol import system_for
                 system = system_for(role)
-            if self._context_policy is None:
+            # For guided Smol, work is a coordinator envelope. Only the separate
+            # READ/DECIDE cards are sent, each checked by fit_messages.
+            wire_budget = False
+            if (self._context_policy is not None and work.get("task_card_id")
+                    and work.get("interaction_protocol") == GUIDED_FORMS_PROTOCOL):
+                account = self._guided_wire_account()
+                wire_budget = account is not None
+            if self._context_policy is None or wire_budget:
                 payload = {
                     "schema": "role-work-v1",
                     "role": role,
@@ -350,7 +432,10 @@ class RoleRuntime:
                     "history": history,
                     "task_state": self.task_state(role),
                 }
-                decision = None
+                decision = ({"accounting": "per_guided_request", "limit": account.limit,
+                             "output_reserve": account.output_reserve,
+                             "margin_tokens": account.margin_tokens}
+                            if wire_budget else None)
                 history = payload["history"]
             else:
                 # Include preflight refusals, which occur before the normal role event.
@@ -363,6 +448,25 @@ class RoleRuntime:
                               session=self._session_id, status=status, decision=details)
 
                 try:
+                    tool_definitions = self._tool_definitions.get(role)
+                    if work.get("interaction_protocol") == "guided-read-decide-v1":
+                        from .guided_steps import guided_possible_tools
+                        allowed_tools = guided_possible_tools(work)
+                        tool_definitions = [
+                            item for item in (tool_definitions or ())
+                            if (item.get("name") if isinstance(item, dict)
+                                else getattr(item, "name", None)) in allowed_tools]
+                    elif work.get("interaction_protocol") == GUIDED_FORMS_PROTOCOL:
+                        from .guided_forms import form_possible_tools
+                        allowed_tools = form_possible_tools(
+                            work, list((self._tool_names or {}).get(role, ())) + [
+                                item.get("name") if isinstance(item, dict)
+                                else getattr(item, "name", None)
+                                for item in (tool_definitions or ())])
+                        tool_definitions = [
+                            item for item in (tool_definitions or ())
+                            if (item.get("name") if isinstance(item, dict)
+                                else getattr(item, "name", None)) in allowed_tools]
                     payload, decision = pack_role_context(
                         role=role,
                         system_prompt=system,
@@ -375,7 +479,7 @@ class RoleRuntime:
                         session_id=self._session_id,
                         context_policy=self._context_policy,
                         counter=self._token_counter,
-                        tool_definitions=self._tool_definitions.get(role),
+                        tool_definitions=tool_definitions,
                     )
                 except ContractError as exc:
                     audit_pack("blocked_before_http", exc.details)
@@ -397,13 +501,22 @@ class RoleRuntime:
             usage = ResourceUsage()
             raw_reply = None
             started = perf_counter()
+            observer = current_observer()
+            role_task = str(work.get("task_card_id") or work.get("task")
+                            or work.get("kind") or "role_work")
+            role_key = (_safe_observe(observer.role_started, role, role_task)
+                        if observer is not None else None)
+            role_started = perf_counter()
+            trace_value = None
+            role_status, role_error = "失败", None
             try:
-                reply = self._client.generate_json(
-                    role=role,
-                    system_prompt=system,
-                    payload=load_json(canonical_json(payload)),
-                    timeout_seconds=timeout_seconds,
-                )
+                with role_trace(role, role_task) as trace_value:
+                    reply = self._client.generate_json(
+                        role=role,
+                        system_prompt=system,
+                        payload=load_json(canonical_json(payload)),
+                        timeout_seconds=timeout_seconds,
+                    )
                 if type(reply) is dict and "usage" in reply:
                     usage = parse_contract("ResourceUsage", reply["usage"])
                 raw_reply = load_json(canonical_json(reply))
@@ -440,6 +553,20 @@ class RoleRuntime:
                     usage=usage,
                     raw_reply=raw_reply,
                 )
+                role_status = "成功"
+                if observer is not None:
+                    trace_info = trace_value.snapshot() if trace_value is not None else {}
+                    _safe_observe(
+                        observer.role_finished,
+                        role, role_task, status=role_status,
+                        elapsed=perf_counter() - role_started,
+                        input_tokens=usage.agent_input_tokens or 0,
+                        output_tokens=usage.agent_output_tokens or 0,
+                        tools=trace_info.get("tools", ()),
+                        tool_calls=trace_info.get("tool_calls", 0),
+                        model_calls=trace_info.get("model_calls", 0),
+                        key=role_key,
+                    )
                 return RoleReply(role, call_id, canonical_json(content), usage)
             except BaseException as exc:
                 if isinstance(getattr(exc,"usage",None), ResourceUsage):
@@ -453,6 +580,20 @@ class RoleRuntime:
                         ),
                     )
                 error = self._error(exc)
+                role_error = str(error)[:300]
+                if observer is not None and role_status != "成功":
+                    trace_info = trace_value.snapshot() if trace_value is not None else {}
+                    _safe_observe(
+                        observer.role_finished,
+                        role, role_task, status="失败",
+                        elapsed=perf_counter() - role_started,
+                        input_tokens=usage.agent_input_tokens or 0,
+                        output_tokens=usage.agent_output_tokens or 0,
+                        tools=trace_info.get("tools", ()),
+                        tool_calls=trace_info.get("tool_calls", 0),
+                        model_calls=trace_info.get("model_calls", 0),
+                        error=role_error, key=role_key,
+                    )
                 self._finish(
                     role,
                     call_id,
@@ -479,6 +620,11 @@ class RoleRuntime:
         )
         require(type(work) is dict, "Tool work must be JSON object")
         with self._lock:
+            observer = current_observer()
+            role_task = "tool:" + str(tool)
+            role_key = (_safe_observe(observer.role_started, role, role_task)
+                        if observer is not None else None)
+            role_started = perf_counter()
             call_id = self._begin(
                 role, "tool:" + tool, {"work": load_json(canonical_json(work))}
             )
@@ -503,6 +649,13 @@ class RoleRuntime:
                     0,
                 )
                 self._finish(role, call_id, "tool:" + tool, result=summary, usage=usage)
+                if observer is not None:
+                    _safe_observe(
+                        observer.role_finished,
+                        role, role_task, status="成功",
+                        elapsed=perf_counter() - role_started,
+                        tools=(tool,), tool_calls=1, model_calls=0, key=role_key,
+                    )
                 return result
             except BaseException as exc:
                 usage = ResourceUsage(
@@ -516,9 +669,18 @@ class RoleRuntime:
                     0,
                     0,
                 )
+                error = self._error(exc)
                 self._finish(
-                    role, call_id, "tool:" + tool, error=self._error(exc), usage=usage
+                    role, call_id, "tool:" + tool, error=error, usage=usage
                 )
+                if observer is not None:
+                    _safe_observe(
+                        observer.role_finished,
+                        role, role_task, status="失败",
+                        elapsed=perf_counter() - role_started,
+                        tools=(tool,), tool_calls=1, model_calls=0,
+                        error=str(error)[:300], key=role_key,
+                    )
                 raise
 
     def resolve_interrupted(self, role, call_id, *, reason):
@@ -877,6 +1039,26 @@ class RoleRuntime:
 def compact_stage_work(work):
     """Project the JSON copy sent to a role. Keep original evidence and call IDs."""
     stage = work.get("task_card_id")
+    card = work.get("task_card")
+    if isinstance(card, dict):
+        if work.get("trace_enabled") is False:
+            from self_curate.analysis.evidence import EvidenceToolbox
+            denied = EvidenceToolbox.NO_TRACE_TOOLS
+            for container, key in ((card, "tools"), (work, "tools"), (work, "available_tools")):
+                if key in container:
+                    container[key] = [t for t in container[key] if t not in denied]
+            if stage == "leval_distribution":
+                card["next"] = ["leval_evidence"]
+            from .stage_protocol import NO_TRACE_ADDITIONS
+            if NO_TRACE_ADDITIONS not in card["body"]:
+                card["body"] += " " + NO_TRACE_ADDITIONS
+            if stage.startswith("lexec_") and "aggregate counts only" not in card["body"].lower():
+                card["body"] += " Only aggregate counts are available in this variant."
+        hash_fields = ["stage", "title", "body", "tools", "output_schema"]
+        if card.get("prompt_protocol"):
+            hash_fields.append("prompt_protocol")
+        card["card_hash"] = digest({k: card.get(k) for k in hash_fields})
+        work["task_card_hash"] = card["card_hash"]
     if stage == "inner_revision":
         for event in work.get("history", []):
             if isinstance(event, dict):

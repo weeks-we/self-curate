@@ -7,15 +7,18 @@ from threading import BoundedSemaphore
 from .common import digest, read, write, rows, sha, event
 
 
-def _await_results(futures,output):
+def _await_results(futures,output,progress_task=None,skipped_ids=()):
     """Consume every future; persist per-task failure before re-raising later."""
     results=[];failures=[]
     total=len(futures)
+    skipped_ids=set(skipped_ids or ())
     for index,future in enumerate(as_completed(futures),1):
         task=futures[future][1]
+        succeeded=True
         try:
             results.append(future.result())
         except Exception as exc:
+            succeeded=False
             record={'task_id':task.get('id'),'benchmark':task.get('benchmark'),
                     'error_type':type(exc).__name__,'error':str(exc),
                     'identity_hash':digest(task),'status':'failed'}
@@ -23,6 +26,8 @@ def _await_results(futures,output):
             write(path,record)
             failures.append({'task_id':record['task_id'],'path':str(path.resolve()),
                              'error_type':record['error_type']})
+        if progress_task is not None and task.get('id') not in skipped_ids:
+            progress_task.advance(status="completed" if succeeded else "failed")
         if index%25==0 or index==total:
             print(f'  generation {index}/{total}',flush=True)
     return results,failures
@@ -69,10 +74,16 @@ def generate(tasks_file,output,*,endpoints,model_id,model_hash,protocol,api_key_
         turns=task['turns'] or [{'role':'user','content':task['prompt']}]
         for turn_index,turn in enumerate(turns):
             messages.append(turn)
-            body={'thinking':{'type':'disabled'}} if proxy_test else ({'chat_template_kwargs':{'enable_thinking':False}} if protocol.get('model_family','qwen3_5') in ('qwen3_5','qwen3') else {})
+            family=protocol.get('model_family')
+            if family not in ('qwen3','qwen3_5','llama3','llama','mistral'):
+                raise ValueError('Evaluation protocol requires an explicit supported model_family')
+            body={'thinking':{'type':'disabled'}} if proxy_test else ({'chat_template_kwargs':{'enable_thinking':False}} if family in ('qwen3_5','qwen3') else {})
+            local_template_kwargs=({} if proxy_test else
+                                   ({'enable_thinking':False} if family in ('qwen3_5','qwen3') else {}))
             local_prompt_tokens=None
             if tokenizer is not None:
-                tokenized=tokenizer.apply_chat_template(messages,tokenize=True,add_generation_prompt=True,enable_thinking=False)
+                tokenized=tokenizer.apply_chat_template(messages,tokenize=True,add_generation_prompt=True,
+                                                        **local_template_kwargs)
                 local_prompt_tokens=len(tokenized['input_ids'] if hasattr(tokenized,'keys') else tokenized)
                 if local_prompt_tokens+max_tokens>protocol['request_context_limit']:
                     raise ValueError('Benchmark context capacity exceeded for '+task['id']+': '+str(local_prompt_tokens)+' input + '+str(max_tokens)+' output > '+str(protocol['request_context_limit'])+'; do not truncate or drop test tasks')
@@ -108,17 +119,27 @@ def generate(tasks_file,output,*,endpoints,model_id,model_hash,protocol,api_key_
         write(path,result)
         return result
     # A worker slot maps deterministically to a replica. Actual engine concurrency is bounded separately.
-    with ThreadPoolExecutor(max_workers=len(clients)*protocol['max_num_seqs_per_replica']) as executor:
-        futures={executor.submit(one,item): item for item in enumerate(values)}
-        results,failures=_await_results(futures,output)
-        if failures:
-            # Every successful task is already durable; preserve the failures and
-            # stop the batch explicitly instead of silently dropping progress.
-            write(output/'generation.json',_generation_summary(
-                identity,results,failures,batch_started))
-            raise RuntimeError('Generation failed for '+str(len(failures))+' task(s); '
-                               'see generation.json and failures/')
-    write(output/'generation.json',_generation_summary(identity,results,(),batch_started))
+    from self_curate.experiments.ordinary.observability import progress as _progress
+    skipped_ids={task['id'] for task in values
+                 if (output/'predictions'/(digest(task['id'])+'.json')).exists()}
+    progress_task=_progress("benchmark 逐题生成",len(values),unit="题",skipped=len(skipped_ids))
+    try:
+        with ThreadPoolExecutor(max_workers=len(clients)*protocol['max_num_seqs_per_replica']) as executor:
+            futures={executor.submit(one,item): item for item in enumerate(values)}
+            results,failures=_await_results(futures,output,progress_task,skipped_ids)
+            if failures:
+                # Every successful task is already durable; preserve the failures and
+                # stop the batch explicitly instead of silently dropping progress.
+                write(output/'generation.json',_generation_summary(
+                    identity,results,failures,batch_started))
+                progress_task.finish("failed")
+                raise RuntimeError('Generation failed for '+str(len(failures))+' task(s); '
+                                   'see generation.json and failures/')
+        write(output/'generation.json',_generation_summary(identity,results,(),batch_started))
+        progress_task.finish("completed")
+    except BaseException:
+        progress_task.finish("failed")
+        raise
     return output
 
 

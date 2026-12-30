@@ -7,7 +7,9 @@ and citation identity.
 """
 from __future__ import annotations
 
+import copy
 import json
+import math
 from collections import Counter
 from pathlib import Path
 
@@ -22,7 +24,7 @@ from self_curate.agents.side_effects import (
     SideEffectUnknown,
 )
 
-from .sample_flow import SampleFlowQuery, build_flow, load_flow, publish_flow, verify_flow
+from .sample_flow import SampleFlowQuery, build_flow, load_flow, publish_flow, sample_events, verify_flow
 
 SCHEMA_DIAG = "exp002-lexec-diagnostic-v1"
 SCHEMA_REPORT = "exp002-evidence-report-v1"
@@ -40,16 +42,25 @@ def _report_hash(report):
     return digest(normalized)
 
 
-def build_dev_report(*, model_hash, benchmark, tasks):
+def build_dev_report(*, model_hash, benchmark, tasks, dev_inputs_hash=None):
     """Build a task-level development report from deterministic execution rows."""
     rows = []
     skill_counts = {}
+    seen = set()
     for row in tasks:
-        value = bool(row.get("passed"))
+        task_id = row.get("task_id")
+        require(task_id is not None and str(task_id).strip() and str(task_id) not in seen,
+                "Development task ID missing or duplicated")
+        seen.add(str(task_id))
+        require(type(row.get("passed")) is bool, "Development passed must be boolean")
+        value = row["passed"]
         skills = row.get("skills")
         if skills is None and row.get("skill") is not None:
             skills = [row.get("skill")]
+        require(isinstance(skills, (list, tuple, type(None))), "Invalid development skills")
         skills = list(skills or [])
+        require(all(isinstance(s, str) and s.strip() for s in skills)
+                and len(set(skills)) == len(skills), "Invalid or duplicate development skill")
         for skill in skills:
             stat = skill_counts.setdefault(skill, {"tasks": 0, "passed": 0})
             stat["tasks"] += 1
@@ -64,6 +75,7 @@ def build_dev_report(*, model_hash, benchmark, tasks):
             "truncated": bool(row.get("truncated", False)),
             "empty": bool(row.get("empty", False)),
             "format_error": bool(row.get("format_error", False)),
+            **({"checker_error": True} if row.get("checker_error") else {}),
             "score": row.get("score"),
         })
     report = {
@@ -82,6 +94,8 @@ def build_dev_report(*, model_hash, benchmark, tasks):
         },
         "denominator": len(rows),
     }
+    if dev_inputs_hash is not None:
+        report["dev_inputs_hash"] = dev_inputs_hash
     report["report_hash"] = _report_hash(report)
     return report
 
@@ -399,6 +413,45 @@ def validate_report(report, investigator=None, *, flow_id=None):
         raise ValueError("Evidence report hash changed")
     if not isinstance(report.get("observations"), list) or not isinstance(report.get("hypotheses"), list):
         raise ValueError("Evidence report lacks observations/hypotheses")
+    current_protocol = bool(report.get("skill_feedback") or report.get("scope_hash")
+                            or report.get("cited_evidence_ids"))
+    if current_protocol and any(isinstance(item, str)
+                                for item in report.get("observations") or ()):
+        raise ValueError("Current protocol rejects plain-text observations without finding IDs")
+    feedback = report.get("skill_feedback")
+    if feedback is not None:
+        validate_skill_feedback(feedback)
+        if report.get("scope_hash") is not None and feedback.get("scope_hash") != report["scope_hash"]:
+            raise ValueError("Report scope hash differs from its skill feedback")
+        visible_ids = {row["evidence_id"] for row in feedback.get("findings") or ()
+                       if isinstance(row, dict) and row.get("evidence_id")}
+        if report.get("scope_hash") is not None and feedback.get("scope_hash") != report["scope_hash"]:
+            raise ValueError("Report scope differs from deterministic feedback")
+        for item in report.get("observations") or ():
+            if isinstance(item, dict):
+                eid = item.get("evidence_id", item.get("finding_id"))
+                if eid is not None and eid not in visible_ids:
+                    raise ValueError("Report observations cite an unknown or out-of-scope finding ID")
+                if (item.get("sample_scope") == "single_example"
+                        and eid in visible_ids
+                        and any(word in str(item.get("conclusion") or "").lower()
+                                for word in ("all samples", "overall", "population", "every sample",
+                                             "??", "??", "????"))):
+                    raise ValueError("Single example cannot be presented as a population finding")
+                if eid is not None:
+                    finding = next(row for row in feedback["findings"]
+                                   if row.get("evidence_id") == eid)
+                    if (finding.get("quality_known") is False
+                            and any(word in str(item.get("conclusion") or "").lower()
+                                    for word in ("low quality", "lower quality", "worse",
+                                                 "inferior", "??", "???", "???", "??"))):
+                        raise ValueError("Unscored excluded samples have unknown quality")
+        for eid in report.get("finding_ids") or ():
+            if eid not in visible_ids:
+                raise ValueError("Report cited an unknown or out-of-scope finding ID")
+        for eid in report.get("cited_evidence_ids") or ():
+            if eid not in visible_ids:
+                raise ValueError("Report citation list names an unknown or out-of-scope finding ID")
     if flow_id is not None:
         for question in report.get("questions", []):
             for ref in question.get("evidence", []):
@@ -458,6 +511,30 @@ def analyze_nice(*, flow, influence_scores, task_directions, excluded_ids,
 
 
 
+def score_only_report(report, nice):
+    """Derive bounded feedback from a validated NICE batch, never from role text."""
+    import math
+    validate_report(report)
+    score = nice.get("batch_surrogate")
+    if (report.get("insufficient_evidence") is not True or nice.get("comparable") is not True
+            or not report.get("batch_id") or nice.get("batch_id") != report["batch_id"]
+            or type(score) not in (int, float) or not math.isfinite(score)):
+        raise ValueError("Score-only feedback requires matching comparable NICE results")
+    feedback = {"batch_surrogate": score, "comparable": True}
+    for key in ("actual_total_rollouts", "valid_direction_count", "zero_reward_count"):
+        if type(nice.get(key)) is int:
+            feedback[key] = nice[key]
+    counts = nice.get("skill_denominators")
+    if isinstance(counts, dict) and all(type(v) is int and v >= 0 for v in counts.values()):
+        feedback["skill_denominators"] = dict(counts)
+    result = dict(report, feedback_only=True, measured_feedback=feedback,
+                  observations=[], questions=[], hypotheses=[], recommended_changes=[],
+                  stage_answers=[])
+    result["report_hash"] = _report_hash(result)
+    validate_report(result)
+    return result
+
+
 def nice_validity_fields(report):
     """Explicit NICE counts/denominators; no M-as-total ambiguity."""
     task_ids = list(report.get("task_ids") or ())
@@ -471,8 +548,7 @@ def nice_validity_fields(report):
     actual = int(actual) if actual is not None else None
     return {
         "evaluation_role": "nice_target",
-        "task_manifest_ref": report.get("task_manifest_ref") or report.get("task_ids"),
-        "skill_to_task": skill_to_task,
+        "skill_task_counts": {k: len(v) for k, v in skill_to_task.items()},
         "skill_mapping_status": "available" if skill_to_task else "unavailable",
         "unique_task_count": unique_tasks,
         "skill_membership_task_count": len(task_ids),
@@ -483,13 +559,12 @@ def nice_validity_fields(report):
         "reward_count": report.get("reward_count"),
         "zero_reward_count": report.get("zero_reward_count"),
         "valid_direction_count": report.get("valid_direction_count"),
-        "missing_samples": report.get("missing_samples") or [],
+        "missing_sample_count": len(report.get("missing_samples") or []),
         "comparable": report.get("comparable"),
         "reason": report.get("reason"),
-        "model_ref": report.get("scoring_model_ref"),
         "batch_id": report.get("batch_id"),
         "protocol": report.get("aggregation"),
-        "checks": report.get("checks") or [],
+        "check_count": len(report.get("checks") or []),
         "field_guide": {
             "rollouts_per_task": "M; not the total number of rollouts",
             "expected_total_rollouts": "unique_task_count * M",
@@ -499,12 +574,640 @@ def nice_validity_fields(report):
     }
 
 
+def skill_rows(report, skill):
+    """Return the exact nonzero within-skill maxima used by skill_conditioned_v1."""
+    import math
+    tasks = (report.get("skill_to_task") or {}).get(skill)
+    if not tasks:
+        return None
+    pairs = []
+    for key, labels in report["memberships"].items():
+        if skill not in labels:
+            continue
+        scores = report["sample_scores"][key]["task_scores"]
+        value = max(float(scores[t]) for t in tasks)
+        if not math.isfinite(value):
+            raise ValueError("Nonfinite within-skill score")
+        if value != 0:
+            pairs.append((value, key))
+    if len(pairs) != report["skill_denominators"][skill] or not pairs:
+        raise ValueError("Skill coverage disagrees with NICE")
+    if not math.isclose(math.fsum(v for v, _ in pairs) / len(pairs),
+                        report["skill_scores"][skill], abs_tol=1e-12):
+        raise ValueError("Within-skill mean disagrees with NICE")
+    return sorted(pairs)
+
+
+EVIDENCE_SCOPE_SCHEMA = "framework-evidence-scope-v1"
+EVIDENCE_FINDING_SCHEMA = "framework-evidence-finding-v1"
+SKILL_FEEDBACK_SCHEMA = "framework-skill-feedback-v1"
+
+
+def evidence_scope(flow, nice=None):
+    """Scope identity bound into every deterministic finding."""
+    header = flow.get("header") or {}
+    batch = flow.get("final_batch") or {}
+    nice = nice or {}
+    return {
+        "schema": EVIDENCE_SCOPE_SCHEMA,
+        "run_id": header.get("run_id"),
+        "outer_round": header.get("outer_round"),
+        "inner_attempt": header.get("inner_attempt"),
+        "execution_id": header.get("execution_id"),
+        "execution_hash": header.get("execution_hash") or flow.get("execution_hash"),
+        "flow_id": flow.get("flow_id"),
+        "batch_id": nice.get("batch_id") or flow.get("batch_id") or batch.get("batch_id"),
+        "program_hash": (nice.get("program_hash") or header.get("program_hash")
+                         or flow.get("program_hash")),
+        "model_hash": header.get("model_hash") or header.get("reference_model"),
+        "input_snapshot_hash": header.get("input_snapshot_hash"),
+        "snapshot_hash": batch.get("snapshot_hash"),
+    }
+
+
+def _finding(scope_hash, body):
+    clean = json.loads(json.dumps(body, ensure_ascii=False, sort_keys=True, allow_nan=False))
+    return {
+        "schema": EVIDENCE_FINDING_SCHEMA,
+        "evidence_id": "evi-" + digest({"scope_hash": scope_hash, "finding": clean}),
+        "scope_hash": scope_hash,
+        **clean,
+    }
+
+
+def _finding_body(statement_type, *, skill=None, source_branch=None, node_id=None,
+                  numerator=None, denominator=None, statistic=None, value=None,
+                  low_cutoff=None, sample_scope=None, path_group=None,
+                  route=None, data_id=None, supports=(), scored=True,
+                  quality_known=True, extra=None):
+    body = {
+        "statement_type": statement_type,
+        "skill": skill,
+        "node_id": node_id,
+        "source_branch": source_branch,
+        "numerator": numerator,
+        "denominator": denominator,
+        "statistic": statistic,
+        "value": value,
+        "low_cutoff": low_cutoff,
+        "sample_scope": sample_scope,
+        "path_group": path_group,
+        "route": route,
+        "data_id": data_id,
+        "supports": sorted(set(s for s in supports if s)),
+        "scored": bool(scored),
+        "quality_known": bool(quality_known),
+    }
+    if extra:
+        body.update(extra)
+    return body
+
+
+def _aggregate_body(body):
+    """Role-visible aggregate projection; trace keys are omitted entirely."""
+    allowed = (
+        "statement_type", "skill", "numerator", "denominator", "statistic", "value",
+        "low_cutoff", "sample_scope", "supports", "scored", "quality_known",
+        "zero_score_count", "total_membership_count", "zero_score_policy", "note",
+    )
+    return {key: body[key] for key in allowed if key in body}
+
+
+def _visible_finding(scope_hash, body):
+    return _finding(scope_hash, _aggregate_body(body))
+
+
+def _internal_finding(scope_hash, body, internal):
+    finding = _finding(scope_hash, body)
+    finding["internal"] = json.loads(json.dumps(
+        internal, ensure_ascii=False, sort_keys=True, allow_nan=False))
+    return finding
+
+
+def compact_finding_rows(findings):
+    """Bounded role projection of the full machine provenance table."""
+    keys = ("evidence_id", "statement_type", "skill", "supports", "numerator",
+            "denominator", "statistic", "value", "low_cutoff", "sample_scope",
+            "node_id", "source_branch", "path_group", "route", "data_id",
+            "scored", "quality_known", "zero_score_count", "total_membership_count",
+            "low_group_count")
+    rows = []
+    for finding in findings or ():
+        if not isinstance(finding, dict) or not finding.get("evidence_id"):
+            continue
+        row = {key: finding[key] for key in keys
+               if key in finding and finding[key] is not None}
+        if finding.get("example"):
+            row["example"] = True
+        rows.append(row)
+    return rows
+
+
+def project_role_evidence_work(work):
+    """Explicit bounded role view; full evidence remains with the coordinator."""
+    stage = work.get("task_card_id") or work.get("task")
+    if stage not in ("leval_nice_validity", "leval_distribution", "leval_trace",
+                     "leval_evidence", "inner_revision"):
+        return work
+    findings = work.get("findings") or []
+    existing = work.get("evidence_projection")
+    if isinstance(existing, dict) and existing.get("schema") == "role-evidence-view-v1":
+        if (existing.get("stage") != stage or existing.get("visible_hash") != digest(findings)
+                or existing.get("visible_count") != len(findings)):
+            raise ValueError("Role evidence projection identity changed")
+        return work
+    if len(findings) <= 64 and len(json.dumps(findings, ensure_ascii=False)) <= 24000:
+        return work
+    trace_types = {"representative_example", "route_count", "source_branch_count",
+                   "low_group_source_branch_count"}
+    aggregate, groups = [], {}
+    trace = work.get("trace_enabled") is not False
+    trace_stage = stage in ("leval_trace", "leval_evidence", "inner_revision")
+    permitted = (set(work["visible_finding_ids"])
+                 if "visible_finding_ids" in work else None)
+    for row in findings:
+        if permitted is not None and row.get("evidence_id") not in permitted:
+            continue
+        kind = row.get("statement_type")
+        is_trace = kind in trace_types or any(row.get(k) is not None
+                    for k in ("data_id", "path_group", "route", "node_id"))
+        if not is_trace:
+            aggregate.append(row)
+        elif trace and trace_stage:
+            groups.setdefault((kind, row.get("skill")), []).append(row)
+    feedback = work.get("skill_feedback") or (work.get("evidence_report") or {}).get("skill_feedback") or {}
+    representatives = {row.get("evidence_ids", {}).get("low_example")
+                       for row in feedback.get("skills_low_to_high", [])}
+    if trace and trace_stage:
+        representatives.update(c["route_id"] for c in feedback.get("route_contrasts", ()))
+    selected = list(aggregate)
+    for (kind, skill), rows in sorted(groups.items(), key=lambda item: str(item[0])):
+        pinned = [r for r in rows if r.get("evidence_id") in representatives]
+        if pinned:
+            selected.extend(pinned)
+            continue
+        def priority(row):
+            value = row.get("value") if kind == "representative_example" else row.get("numerator")
+            valid = type(value) in (int, float) and math.isfinite(value)
+            return (not valid, (value if kind == "representative_example" else -value)
+                    if valid else 0, str(row.get("evidence_id")))
+        selected.append(min(rows, key=priority))
+    visible_ids = {row["evidence_id"] for row in selected}
+    source_ids = {row["evidence_id"] for row in findings}
+    aggregate_ids = {row["evidence_id"] for row in findings
+                     if row.get("statement_type") not in trace_types
+                     and not any(row.get(k) is not None for k in
+                                 ("data_id", "path_group", "route", "node_id"))}
+    projected = dict(work)
+    projected["findings"] = [row for row in findings if row["evidence_id"] in visible_ids]
+    if "visible_finding_ids" in work:
+        projected["visible_finding_ids"] = [row["evidence_id"] for row in projected["findings"]]
+    if "observations" in work:
+        # Lopt's observation index mirrors findings; real tool receipts stay intact.
+        projected["observations"] = [row for row in work["observations"]
+            if not isinstance(row, dict) or row.get("id") not in source_ids
+            or row.get("id") in visible_ids]
+    projected["evidence_projection"] = {
+        "schema": "role-evidence-view-v1", "stage": stage,
+        "source_count": len(findings), "visible_count": len(projected["findings"]),
+        "source_hash": digest(findings), "visible_hash": digest(projected["findings"]),
+        "complete_aggregate_statistics": aggregate_ids <= visible_ids,
+        "trace_selection": "pinned_low_example_and_contrast_else_largest_per_type_per_skill",
+        "full_catalog_preserved_by_coordinator": True,
+    }
+    projected["work_notes"] = (str(work.get("work_notes") or "") +
+        " This is an explicit program-selected evidence view, not the full finding catalog. "
+        "All authorized aggregate statistics are retained. Trace-stage detail selects each skill's "
+        "bound low example and largest supported count for each route/branch finding type. "
+        "Unshown detail is not zero or absent. Use allowed bounded tools for further evidence; "
+        "otherwise report an unresolved gap. Do not infer whole-catalog claims from examples.")
+    return projected
+
+
+def route_concentrations(feedback, flow):
+    """Compare disjoint selected routes within one scored skill. No excluded-row inference."""
+    from collections import defaultdict
+    routes = defaultdict(list)
+    for f in feedback.get("findings", ()):
+        if f.get("statement_type") == "route_count":
+            routes[f["skill"]].append(f)
+    if not routes:
+        return []
+    if feedback.get("scope_hash") != digest(evidence_scope(flow)):
+        raise ValueError("Route comparison scope mismatch")
+    nodes = {n["node_id"]: n for n in flow["nodes"]}
+    bypass = ((flow["nodes"][-1].get("details") or {}).get("length_policy") or {}).get("skipped")
+    ranked = []
+    for row in feedback["skills_low_to_high"]:
+        skill = row["skill"]
+        group = routes.get(skill, [])
+        if not group:
+            continue
+        total, low = row["n"], row["low_n"]
+        if (sum(f["numerator"] for f in group) != total
+                or sum(f["low_group_count"] for f in group) != low):
+            raise ValueError("Selected route totals disagree with skill denominator")
+        for f in group:
+            n, k = f["numerator"], f["low_group_count"]
+            rest = total - n
+            if min(n, rest) < 5 or k * total <= low * n:
+                continue
+            chain, source_skills, settings = [], [], {}
+            for key in f["route"]:
+                node = nodes[key]
+                op = node["operator"]
+                if op == "SkillSelect":
+                    source_skills.extend(node["params"].get("skills", []))
+                if op in ("QualityGate", "BudgetPack", "MixAllocate", "SkillSelect"):
+                    continue
+                if bypass and op == "LengthSelect":
+                    continue
+                if all(key in other["route"] for other in group):
+                    continue
+                if len(chain) < 4:
+                    settings[key] = {k:v for k,v in node["params"].items() if v is not None and k in (
+                        "scope","scale","interval","rank_direction","keep_fraction","threshold",
+                        "method","size","max_per_task","context_token_range","supervised_token_range")}
+                chain.append([key, op])
+            excess = k - n * low / total
+            ranked.append(dict(scored_skill=skill, route_id=f["evidence_id"],
+                               low_of_n=[k,n], other_low_of_n=[low-k,rest],
+                               gap_pp=round(100*(k/n-(low-k)/rest),2),
+                               source_skills=source_skills, settings=settings,
+                               excess=round(excess,3), candidates=chain[:4],
+                               omitted_nodes=max(0,len(chain)-4)))
+    ranked.sort(key=lambda c: (-c["excess"], -c["gap_pp"], c["route_id"]))
+    return ranked
+
+
+def slim_skill_feedback(feedback, *, flow=None):
+    """Drop duplicated full findings/path tables from the role work payload."""
+    if not feedback:
+        return {}
+    keep = {key: feedback[key] for key in ("schema", "scope_hash", "batch_surrogate")
+            if key in feedback}
+    rows = []
+    for row in feedback.get("skills_low_to_high") or ():
+        if not isinstance(row, dict):
+            continue
+        item = {key: row[key] for key in (
+            "skill", "mean", "n", "vs_macro", "low_n", "low_mean", "low_cutoff",
+            "at_or_below", "negative_rate", "evidence_ids", "low_by_selected_branch",
+            "top_routes", "lowest")
+            if key in row}
+        rows.append(item)
+    keep["skills_low_to_high"] = rows
+    if flow is not None:
+        keep["route_contrasts"] = route_concentrations(feedback, flow)[:3]
+    if feedback.get("revision_comparison") is not None:
+        keep["revision_comparison"] = feedback["revision_comparison"]
+    return keep
+
+
+def validate_skill_feedback(feedback, *, flow=None, nice=None, expected_scope_hash=None):
+    """Validate feedback schema, scope binding and every finding identity."""
+    if not isinstance(feedback, dict) or feedback.get("schema") != SKILL_FEEDBACK_SCHEMA:
+        raise ValueError("Unsupported skill feedback schema")
+    scope_hash = feedback.get("scope_hash")
+    if not isinstance(scope_hash, str) or len(scope_hash) != 64:
+        raise ValueError("Skill feedback lacks a bound scope hash")
+    if expected_scope_hash is not None and scope_hash != expected_scope_hash:
+        raise ValueError("Skill feedback belongs to another execution scope")
+    if flow is not None:
+        if feedback.get("flow_id") is not None and feedback.get("flow_id") != flow.get("flow_id"):
+            raise ValueError("Skill feedback flow_id differs from the executed flow")
+        if feedback.get("scope") is not None and feedback["scope"] != evidence_scope(
+                flow, nice):
+            raise ValueError("Skill feedback scope differs from the executed flow")
+    if flow is not None and nice is not None:
+        if scope_hash != digest(evidence_scope(flow, nice)):
+            raise ValueError("Skill feedback scope hash differs from the supplied flow/NICE report")
+    findings = feedback.get("findings")
+    if not isinstance(findings, list) or not findings:
+        raise ValueError("Skill feedback lacks deterministic findings")
+    seen = set()
+    for finding in findings:
+        if not isinstance(finding, dict) or finding.get("schema") != EVIDENCE_FINDING_SCHEMA:
+            raise ValueError("Unsupported deterministic finding schema")
+        evidence_id = finding.get("evidence_id")
+        if not isinstance(evidence_id, str) or not evidence_id.startswith("evi-"):
+            raise ValueError("Finding lacks a valid evidence_id")
+        if finding.get("scope_hash") != scope_hash:
+            raise ValueError("Finding scope differs from feedback scope")
+        if evidence_id in seen:
+            raise ValueError("Duplicate deterministic finding identity")
+        seen.add(evidence_id)
+        body = {k: v for k, v in finding.items()
+                if k not in ("evidence_id", "schema", "scope_hash", "internal")}
+        expected = "evi-" + digest({"scope_hash": scope_hash, "finding": body})
+        if evidence_id != expected:
+            raise ValueError("Finding evidence_id does not bind its statement and scope")
+        if not isinstance(finding.get("statement_type"), str) or not finding["statement_type"]:
+            raise ValueError("Finding lacks statement_type")
+    return True
+
+
+def skill_feedback(nice, flow, *, trace, decisions=(), include_internal_audit=False):
+    """Separate bounded role feedback from the complete internal audit.
+
+    ``trace=False`` gives roles only aggregate findings and scoring schema.
+    Full paths, sample IDs, source branches and events remain in the returned
+    internal audit only when explicitly requested by operator code.
+    """
+    import math
+    scores = nice.get("skill_scores") or {}
+    if not scores or nice.get("aggregation") != "skill_conditioned_v1":
+        return {}, None
+    if nice["batch_id"] != flow["batch_id"] or nice["comparable"] is not True:
+        raise ValueError("Skill feedback requires the evaluated batch")
+    macro = nice["batch_surrogate"]
+    if not math.isclose(math.fsum(scores.values()) / len(scores), macro, abs_tol=1e-12):
+        raise ValueError("Skill macro disagrees with NICE")
+    scope = evidence_scope(flow, nice)
+    scope_hash = digest(scope)
+    ranking, tails, scored = [], {}, {}
+    for skill, mean in sorted(scores.items(), key=lambda kv: (kv[1], kv[0])):
+        row = {"skill": skill, "mean": mean, "n": nice["skill_denominators"][skill],
+               "vs_macro": ("equal" if math.isclose(mean, macro, rel_tol=0.0, abs_tol=1e-12)
+                            else "above" if mean > macro else "below")}
+        ranking.append(row)
+        pairs = skill_rows(nice, skill)
+        if pairs:
+            tail = pairs[:(len(pairs) + 3) // 4]
+            tails[skill] = [(v, key) for v, key in pairs if v <= tail[-1][0]]
+            row.update(low_n=len(tails[skill]),
+                       low_mean=math.fsum(v for v, _ in tails[skill]) / len(tails[skill]))
+            scored[skill] = pairs
+            row.update(low_cutoff=tail[-1][0], at_or_below=len(tails[skill]),
+                       negative_rate=sum(v < 0 for v, _ in pairs) / len(pairs))
+    # Aggregate evidence is generated from the full validated skill table.
+    aggregate_visible, aggregate_internal, contracts = [], [], []
+    macro_body = _finding_body(
+        "macro_mean", numerator=math.fsum(scores.values()), denominator=len(scores),
+        statistic="equal_weight_skill_macro_mean_v1", value=macro,
+        sample_scope="all_valid_scored_skills", supports=sorted(scores))
+    macro_visible = _visible_finding(scope_hash, macro_body)
+    aggregate_visible.append(macro_visible)
+    aggregate_internal.append(_internal_finding(
+        scope_hash, _aggregate_body(macro_body),
+        {"scope": scope, "valid_skills": sorted(scores)}))
+    for row in ranking:
+        skill = row["skill"]
+        pairs = scored.get(skill) or []
+        denom = len(pairs)
+        membership_keys = {key for key, labels in (nice.get("memberships") or {}).items()
+                           if skill in (labels or ())}
+        zero_count = max(0, len(membership_keys) - denom)
+        row["evidence_ids"] = {}
+        mean_body = _finding_body(
+            "skill_mean", skill=skill, numerator=math.fsum(v for v, _ in pairs),
+            denominator=denom, statistic="mean_nonzero_within_skill_max_v1",
+            value=row["mean"], sample_scope="all_scored_members_with_skill",
+            supports=[skill],
+            extra={"zero_score_count": zero_count,
+                   "total_membership_count": denom + zero_count,
+                   "zero_score_policy": "excluded_from_mean_preserved_as_count"})
+        mean_visible = _visible_finding(scope_hash, mean_body)
+        aggregate_visible.append(mean_visible)
+        row["evidence_ids"]["skill_mean"] = mean_visible["evidence_id"]
+        aggregate_internal.append(_internal_finding(
+            scope_hash, _aggregate_body(mean_body), {
+                "scope": scope, "sample_ids": [key for _, key in pairs],
+                "zero_score_sample_ids": sorted(membership_keys - {k for _, k in pairs}),
+                "low_cutoff": row.get("low_cutoff")}))
+        contracts.append({"skill": skill, "denominator": denom,
+                          "zero_score_count": zero_count,
+                          "low_cutoff": row.get("low_cutoff"),
+                          "at_or_below": row.get("at_or_below"),
+                          "low_n": row.get("low_n")})
+        if pairs:
+            cutoff_body = _finding_body(
+                "low_score_threshold", skill=skill, numerator=row["at_or_below"],
+                denominator=denom, statistic="lowest_quartile_inclusive_ties_cutoff_v1",
+                value=row["low_cutoff"], low_cutoff=row["low_cutoff"],
+                sample_scope="lowest_quartile_inclusive_ties", supports=[skill])
+            cutoff_visible = _visible_finding(scope_hash, cutoff_body)
+            aggregate_visible.append(cutoff_visible)
+            row["evidence_ids"]["low_threshold"] = cutoff_visible["evidence_id"]
+            group_body = _finding_body(
+                "low_score_group", skill=skill, numerator=len(tails[skill]),
+                denominator=denom, statistic="low_group_mean_v1",
+                value=row["low_mean"], low_cutoff=row["low_cutoff"],
+                sample_scope="lowest_quartile_inclusive_ties", supports=[skill])
+            group_visible = _visible_finding(scope_hash, group_body)
+            aggregate_visible.append(group_visible)
+            row["evidence_ids"]["low_group"] = group_visible["evidence_id"]
+            aggregate_internal.append(_internal_finding(
+                scope_hash, _aggregate_body(cutoff_body), {
+                    "scope": scope, "sample_ids": [key for _, key in tails[skill]],
+                    "cutoff": row["low_cutoff"], "ties_included": True}))
+            aggregate_internal.append(_internal_finding(
+                scope_hash, _aggregate_body(group_body), {
+                    "scope": scope, "sample_ids": [key for _, key in tails[skill]],
+                    "scores": [value for value, _ in tails[skill]]}))
+    # Unscored excluded samples are explicitly unknown quality.
+    all_events = sample_events(flow) if (trace or include_internal_audit) else {}
+    unscored = _unscored_excluded_detail(flow, all_events, scored) if (trace or include_internal_audit) else {"count": 0, "samples": []}
+    if unscored["count"]:
+        unscored_body = _finding_body(
+            "unscored_excluded_count", numerator=unscored["count"],
+            denominator=len(flow.get("final_order") or ()) or None,
+            statistic="excluded_rows_without_nice_score_v1", value=None,
+            sample_scope="unscored_excluded_quality_unknown", supports=[],
+            scored=False, quality_known=False,
+            extra={"note": "Unscored excluded samples have unknown NICE quality"})
+        aggregate_visible.append(_visible_finding(scope_hash, unscored_body))
+        aggregate_internal.append(_internal_finding(
+            scope_hash, _aggregate_body(unscored_body),
+            {"scope": scope, "samples": unscored["samples"]}))
+    summary = {
+        "schema": SKILL_FEEDBACK_SCHEMA,
+        "scope_hash": scope_hash,
+        "batch_surrogate": macro,
+        "skills_low_to_high": ranking,
+        "findings": list(aggregate_visible),
+        "evidence_provenance": {"schema": "framework-evidence-table-v1",
+                                "scope_hash": scope_hash, "skills": contracts,
+                                "full_table_internal": True},
+    }
+    if trace:
+        summary["scope"] = scope
+    trace_visible, trace_internal_id_updates = [], {}
+    if trace:
+        if list(flow["final_order"]) != list(nice["training_order"]):
+            raise ValueError("Trace order differs from NICE batch")
+        events = sample_events(flow, {key for pairs in scored.values() for _, key in pairs})
+        owners = {m["data_id"]: m["branch"] for m in (flow.get("final_batch") or {}).get("members", ())}
+        paths, path_events = {}, {}
+        for key in {key for pairs in scored.values() for _, key in pairs}:
+            if owners:
+                if key not in owners or not any(e["operator"] == "BudgetPack" and e["output"]
+                                                for e in events.get(key, [])):
+                    raise ValueError("Scored row lacks a verified final selection")
+                selected = [e["source"] for e in events[key]
+                            if e["operator"] == "MixAllocate" and e["output"]]
+                if selected and selected != [owners[key]]:
+                    raise ValueError("Selection branch disagrees with evaluated manifest")
+            key_events = events.get(key, [])
+            path_events[key] = key_events
+            chain = []
+            for event in reversed(key_events):
+                if not event["output"] or (chain and chain[-1]["source"] not in (None, event["node_id"])):
+                    continue
+                chain.append(event)
+            paths[key] = [{"node": e["node_id"], "output_position": e["output_position"]}
+                          for e in reversed(chain)]
+        nodes_view = {n["node_id"]: {k: n[k] for k in
+                      ("operator", "parents", "params", "counts")} for n in flow["nodes"]}
+        for decision in decisions:
+            node = nodes_view.get(decision.get("node_id"))
+            if node is not None:
+                node.setdefault("lexec", []).append(dict(decision))
+        route_stats, source_counts = {}, {}
+        for row in ranking:
+            skill = row["skill"]
+            tail = tails.get(skill)
+            if not tail:
+                continue
+            # representative example is one sample, never a population.
+            example = _finding(scope_hash, _finding_body(
+                "representative_example", skill=skill, numerator=1, denominator=1,
+                statistic="single_low_score_example_v1", value=tail[0][0],
+                low_cutoff=row["low_cutoff"], sample_scope="single_example",
+                data_id=tail[0][1], supports=[skill], extra={"example": True}))
+            trace_visible.append(example)
+            row["evidence_ids"]["low_example"] = example["evidence_id"]
+            trace_internal_id_updates[example["evidence_id"]] = {
+                "scope": scope, "path": paths[tail[0][1]], "events": path_events[tail[0][1]],
+                "sample_scope": "single_example"}
+            groups = {}
+            for value, key in scored[skill]:
+                route = tuple(p["node"] for p in paths[key])
+                groups.setdefault(route, []).append(value)
+            stats = []
+            for route, values in groups.items():
+                low = sum(v <= row["low_cutoff"] for v in values)
+                stats.append({"nodes": list(route), "n": len(values), "count": low,
+                              "low_rate": low / len(values),
+                              "mean": math.fsum(values) / len(values)})
+            stats.sort(key=lambda r: (-r["low_rate"], -r["n"], r["nodes"]))
+            route_stats[skill] = stats
+            row["top_routes"] = stats[:2]
+            row["lowest"] = {"data_id": tail[0][1], "score": tail[0][0],
+                             "nodes": [p["node"] for p in paths[tail[0][1]]]}
+            sources = Counter(next((event["source"] for event in path_events[key]
+                                    if event["operator"] == "MixAllocate" and event["output"]), None)
+                              for _, key in tail)
+            if None not in sources:
+                row["low_by_selected_branch"] = dict(sources)
+            source_all, source_low = Counter(), Counter()
+            route_counts, route_low = Counter(), Counter()
+            for value, key in scored[skill]:
+                branch = next((e["source"] for e in path_events[key]
+                               if e["operator"] == "MixAllocate" and e["output"]), None)
+                source_all[branch] += 1
+                if value <= row["low_cutoff"]:
+                    source_low[branch] += 1
+                route = tuple(p["node"] for p in paths[key])
+                route_counts[route] += 1
+                if value <= row["low_cutoff"]:
+                    route_low[route] += 1
+            source_counts[skill] = {"all": {str(k): v for k, v in source_all.items()},
+                                    "low_group": {str(k): v for k, v in source_low.items()}}
+            if None not in source_all:
+                for branch in sorted(source_all, key=str):
+                    body = _finding_body(
+                        "source_branch_count", skill=skill, source_branch=branch,
+                        numerator=source_all[branch], denominator=len(scored[skill]),
+                        statistic="scored_rows_by_selected_source_branch_v1",
+                        value=source_all[branch], sample_scope="all_scored_members_with_skill",
+                        supports=[skill], extra={"low_group_count": source_low[branch]})
+                    f = _finding(scope_hash, body)
+                    trace_visible.append(f)
+                    trace_internal_id_updates[f["evidence_id"]] = {"scope": scope}
+                for branch in sorted(source_low, key=str):
+                    body = _finding_body(
+                        "low_group_source_branch_count", skill=skill, source_branch=branch,
+                        numerator=source_low[branch], denominator=len(tails[skill]),
+                        statistic="low_group_rows_by_selected_source_branch_v1",
+                        value=source_low[branch], low_cutoff=row["low_cutoff"],
+                        sample_scope="lowest_quartile_inclusive_ties", supports=[skill])
+                    f = _finding(scope_hash, body)
+                    trace_visible.append(f)
+                    trace_internal_id_updates[f["evidence_id"]] = {"scope": scope}
+            for route in sorted(route_counts):
+                body = _finding_body(
+                    "route_count", skill=skill, numerator=route_counts[route],
+                    denominator=len(scored[skill]),
+                    statistic="scored_rows_by_selected_route_v1", value=route_counts[route],
+                    low_cutoff=row["low_cutoff"], sample_scope="all_scored_members_with_skill",
+                    route=list(route), path_group=list(route), supports=[skill],
+                    extra={"low_group_count": route_low[route],
+                           "low_group_denominator": len(tails[skill])})
+                f = _finding(scope_hash, body)
+                trace_visible.append(f)
+                trace_internal_id_updates[f["evidence_id"]] = {"scope": scope}
+        summary["findings"] = list(aggregate_visible) + trace_visible
+        summary["operators"] = {nid: item["operator"] for nid, item in nodes_view.items()}
+        summary["skill_filters"] = {nid: item["params"].get("skills", [])
+                                    for nid, item in nodes_view.items()
+                                    if item["operator"] == "SkillSelect"}
+    if not trace and not include_internal_audit:
+        return summary, None
+    # Internal audit always binds scope, full findings, raw paths and events.
+    internal_findings = list(aggregate_internal)
+    if trace:
+        internal_findings.extend(_internal_finding(
+            scope_hash, {k: v for k, v in f.items()
+                         if k not in ("schema", "evidence_id", "scope_hash")},
+            {**trace_internal_id_updates.get(f["evidence_id"], {"scope": scope}),
+             "finding_id": f["evidence_id"]})
+            for f in trace_visible)
+    audit = {
+        "flow_id": flow["flow_id"], "batch_id": flow["batch_id"],
+        "scope": scope, "scope_hash": scope_hash, "nodes": nodes_view if trace else {},
+        "findings": internal_findings, "low_quartile": {},
+        "route_stats": route_stats if trace else {},
+        "source_branch_counts": source_counts if trace else {},
+        "representative_samples": {},
+        "unscored_excluded": unscored,
+    }
+    if trace:
+        for row in ranking:
+            skill = row["skill"]
+            if skill not in tails:
+                continue
+            audit["low_quartile"][skill] = [
+                {"data_id": key, "score": value, "path": paths[key],
+                 "events": path_events[key]} for value, key in tails[skill]]
+            audit["representative_samples"][skill] = {
+                "data_id": tails[skill][0][1], "score": tails[skill][0][0],
+                "sample_scope": "single_example",
+                "finding_id": row["evidence_ids"].get("low_example")}
+        summary["trace_hash"] = digest(audit)
+    return summary, audit
+
+
+def _unscored_excluded_detail(flow, events, scored):
+    scored_ids = {key for pairs in scored.values() for _, key in pairs}
+    excluded = {}
+    for node in flow.get("nodes", ()):
+        for row in node.get("exclusions", ()):
+            if row.get("data_id") not in scored_ids:
+                excluded.setdefault(row.get("data_id"), []).append(
+                    {"node_id": node.get("node_id"), "reason": row.get("reason"),
+                     "detail": row.get("detail")})
+    return {"count": len(excluded), "quality_known": False,
+            "note": "Excluded samples without NICE scores have unknown quality",
+            "samples": [{"data_id": key, "exclusions": value}
+                        for key, value in sorted(excluded.items())]}
+
+
 def nice_distribution(report, *, skills=None, bins=None):
     """Versioned text-only NICE distribution and subset_lower_tail_v1 objective.
 
-    Sample input is the report's per-sample max (the frozen single-sample score
-    source); per-skill sections reuse that same value and are explanatory, not a
-    second ranking rule.  Incomparable reports return objective=None.
+    Overall rows use global maxima. Skill-conditioned sections use nonzero
+    within-skill maxima. Incomparable reports return objective=None.
     """
     import math
     scores = report.get("sample_scores") or {}
@@ -554,8 +1257,10 @@ def nice_distribution(report, *, skills=None, bins=None):
                     max(0, int(math.floor((clamped - edges[0]) / 0.1))))
         counts[index] += 1
     per_skill = {}
-    for skill in (skills or ()):
+    for skill in (skills or report.get("skill_scores") or ()):
         subset = [row["score"] for row in rows if skill in row["memberships"]]
+        if report.get("aggregation") == "skill_conditioned_v1":
+            subset = [v for v, _ in (skill_rows(report, skill) or [])] if skill in report.get("skill_scores", {}) else []
         if not subset:
             per_skill[skill] = {"n": 0, "comparable": False,
                                 "reason": "MISSING_SKILL_SAMPLES"}
@@ -590,6 +1295,89 @@ def nice_distribution(report, *, skills=None, bins=None):
     }
 
 
+DISTRIBUTION_SCALARS = (
+    "schema", "comparable", "objective_id", "approved", "ranking_used",
+    "ranking_objective", "objective", "formula", "n", "mean", "median",
+    "q25", "q75", "iqr", "std", "std_ddof", "lower_tail_count",
+    "lower_tail_mean", "negative_share", "sample_score_source", "reason",
+)
+DISTRIBUTION_SKILL_FIELDS = ("n", "mean", "median", "lower_tail",
+                             "comparable", "reason")
+
+
+def project_nice_distribution(value):
+    """Read-only aggregate projection shared by cached and recomputed paths.
+
+    The raw report and its sample rows stay in the internal audit artifact; role
+    tools only receive finite summary statistics.  No sample ids, memberships,
+    path-like references or nested per-sample arrays cross this boundary.
+    """
+    if not isinstance(value, dict):
+        return None
+    projected = {key: value[key] for key in DISTRIBUTION_SCALARS
+                 if key in value}
+    if projected.get("comparable") is False:
+        projected.pop("rows", None)
+        projected.pop("per_skill", None)
+        return projected
+    required = ("n", "mean", "median", "lower_tail_mean", "lower_tail_count")
+    if any(projected.get(key) is None for key in required):
+        return None
+    if int(projected.get("n") or 0) < 1:
+        return None
+    bins = value.get("bins")
+    if isinstance(bins, dict):
+        projected["bins"] = {
+            key: bins[key] for key in ("edges", "counts", "width", "range",
+                                        "boundary")
+            if key in bins}
+    per_skill = value.get("per_skill")
+    if isinstance(per_skill, dict):
+        skills = {}
+        for skill, row in per_skill.items():
+            if not isinstance(row, dict):
+                continue
+            if row.get("comparable") is False:
+                skills[str(skill)] = {
+                    "n": int(row.get("n") or 0), "comparable": False,
+                    "reason": row.get("reason") or "MISSING_SKILL_SAMPLES"}
+                continue
+            if int(row.get("n") or 0) < 1 or row.get("mean") is None:
+                continue
+            skills[str(skill)] = {
+                key: row[key] for key in DISTRIBUTION_SKILL_FIELDS
+                if key in row}
+        projected["per_skill"] = skills
+    # Never forward raw sample rows or arbitrary references.
+    for key in ("rows", "samples", "sample_ids", "memberships", "path",
+                "evidence", "artifact_ref", "report_ref"):
+        projected.pop(key, None)
+    return projected
+
+
+def project_round_best(best):
+    """Aggregate-only memory, never the persisted manifest/sample distribution."""
+    card = {key: copy.deepcopy(best[key]) for key in
+            ("attempt", "batch_surrogate", "objective", "training_count") if key in best}
+    distribution = best.get("distribution")
+    if isinstance(distribution, dict):
+        scalars = ("comparable", "n", "mean", "median", "q25", "q75", "iqr",
+                   "std", "lower_tail_count", "lower_tail_mean", "negative_share")
+        summary = {key: copy.deepcopy(distribution[key]) for key in scalars
+                   if key in distribution and not isinstance(distribution[key], (dict, list))}
+        summary["per_skill"] = {
+            skill: {key: copy.deepcopy(row[key]) for key in
+                    ("n", "mean", "median", "lower_tail", "comparable", "reason")
+                    if key in row and not isinstance(row[key], (dict, list))}
+            for skill, row in (distribution.get("per_skill") or {}).items()
+            if isinstance(row, dict)}
+        card["distribution"] = summary
+    if isinstance(best.get("training_order"), (list, tuple)):
+        card["training_count"] = len(best["training_order"])
+    card["projection"] = "aggregate-best-v1; full manifest, rows and references remain coordinator-side"
+    return card
+
+
 def analyze_sft(*, flow, before_report, after_report, training_exposure):
     if before_report is None or after_report is None:
         raise ValueError("SFT analysis requires an independent before and after report")
@@ -614,6 +1402,40 @@ def analyze_sft(*, flow, before_report, after_report, training_exposure):
     return report
 
 
+def _stage_projection(name, result, limit):
+    """Preserve every skill and path event. Keep full details in the audit record."""
+    def fits(value):
+        return len(json.dumps(value, ensure_ascii=False, allow_nan=False)) <= limit
+    if name == "round_best" and result.get("status") == "ok" and result.get("rows"):
+        value = project_round_best(result["rows"][0])
+        return dict(result, rows=[value], best=value, projection="aggregate_best_v1",
+                    source_result_hash=digest(result))
+    if name not in ("sample_path", "nice_distribution") or result.get("status") != "ok" or fits(result):
+        return result
+    if name == "sample_path":
+        rows = result["path"]
+        if not isinstance(rows, list) or not all(isinstance(v, dict) for v in rows):
+            return result
+        events = []
+        for row in rows:
+            event = {k: row[k] for k in ("step", "node_id", "operator", "source", "output",
+                                           "output_position", "outcome") if k in row}
+            if row.get("exclusion"):
+                event["exclusion"] = {k: v for k, v in row["exclusion"].items()
+                                      if k in ("reason", "detail")}
+            events.append(event)
+        return dict(result, path=events, projection="node_outcomes")
+    aggregate = dict(result["rows"][0])
+    aggregate.pop("bins", None)
+    if "per_skill" in aggregate:
+        aggregate["per_skill"] = {
+            skill: {k: v for k, v in row.items() if k in (
+                "n", "comparable", "reason", "mean", "median", "lower_tail_mean",
+                "lower_tail_count", "negative_share")}
+            for skill, row in aggregate["per_skill"].items()}
+    return dict(result, rows=[aggregate], projection="aggregate_summary")
+
+
 class EvidenceToolbox:
     """Bounded role tools backed by deterministic calculators and the flow query."""
 
@@ -627,12 +1449,14 @@ class EvidenceToolbox:
         "lopt": ("program_context", "coverage_stats", "evidence_summary",
                  "dry_run_program", "skill_report", "pool_summary",
                  "length_distribution", "operator_catalog", "metric_coverage",
+                 "skill_distribution_summary",
                  "round_best", "round_history", "metric_score_profile"),
     }
     STAGE_NAMES = {
         "lopt": ("skill_report", "pool_summary", "length_distribution",
-                 "operator_catalog", "metric_coverage", "round_best",
-                 "round_history", "metric_score_profile", "nice_distribution", "nice_sample_scores"),
+                 "operator_catalog", "metric_coverage", "skill_distribution_summary",
+                 "round_best", "round_history", "metric_score_profile",
+                 "nice_distribution", "nice_sample_scores"),
         "lexec": ("preflight_summary", "batch_verification", "node_summary",
                   "exclusion_reasons", "node_samples", "sample_path",
                   "diagnose_shortfall", "request_recompute"),
@@ -645,12 +1469,20 @@ class EvidenceToolbox:
     for _role, _names in STAGE_NAMES.items():
         NAMES[_role] = tuple(dict.fromkeys(NAMES[_role] + _names))
 
+    NO_TRACE_TOOLS = frozenset({
+        "sample_path", "node_samples", "node_summary", "exclusion_reasons",
+        "representative_samples", "task_changes", "output_failures",
+        "training_exposure", "history_evidence", "round_history", "round_best",
+        "verify_flow", "flow_summary", "nice_sample_scores",
+    })
+
     def __init__(self, *, flow, view, batch, dev_report=None, before_report=None,
                  training_exposure=None, supplemental_service=None, supplement_budget=8,
                  output=None, max_calls_per_role=64, dry_run_context=None,
                  dry_run_objective=None, dry_run_budget=3, max_result_chars=12000,
                  replay_calls=None, artifacts=None, stage_history=None,
-                 stage_data=None, problem_tracker=None):
+                 stage_data=None, problem_tracker=None, trace_enabled=True):
+        self.trace_enabled = bool(trace_enabled)
         self.flow, self.view, self.batch = flow, view, batch
         self.query = SampleFlowQuery(flow)
         self.devs = dev_report
@@ -770,6 +1602,62 @@ class EvidenceToolbox:
                 value = value if value is not None else data.get("length_distribution") or {}
                 return {"status": "ok", "rows": [value], "total": 1,
                         "has_more": False, "next_cursor": None}
+            if name == "skill_distribution_summary":
+                from self_curate.agents.skill_distribution import project_summary
+                summary = data.get("skill_distribution")
+                if not isinstance(summary, dict) or not summary.get("rows"):
+                    raise ValueError("No bound skill distribution summary is available")
+                supplied_ref = request.get("snapshot_ref")
+                expected_ref = summary.get("snapshot_ref")
+                if supplied_ref is not None and (
+                        not isinstance(supplied_ref, str) or not supplied_ref
+                        or expected_ref is None or supplied_ref != expected_ref):
+                    raise ValueError("skill_distribution_summary snapshot_ref differs from the current bound snapshot")
+                include_quantiles = request.get("include_quantiles", True)
+                include_sources = request.get("include_sources", True)
+                include_specs = request.get("include_specs", True)
+                for key, value in (("include_quantiles", include_quantiles),
+                                   ("include_sources", include_sources),
+                                   ("include_specs", include_specs)):
+                    if type(value) is not bool:
+                        raise ValueError(f"skill_distribution_summary.{key} must be boolean")
+                projected = project_summary(
+                    summary, skill_ids=request.get("skill_ids"),
+                    metric=request.get("metric"), scope=request.get("scope"),
+                    include_quantiles=include_quantiles,
+                    include_sources=include_sources,
+                    include_specs=include_specs)
+                filter_query = {
+                    "snapshot_ref": supplied_ref,
+                    "skill_ids": request.get("skill_ids"),
+                    "metric": request.get("metric"),
+                    "scope": request.get("scope"),
+                    "include_quantiles": include_quantiles,
+                    "include_sources": include_sources,
+                    "include_specs": include_specs,
+                }
+                rows = projected.pop("rows")
+                page = self._page(
+                    ref={"kind": "skill_distribution_summary",
+                         "pool_hash": projected.get("pool_hash"),
+                         "snapshot_hash": projected.get("snapshot_hash")},
+                    rows=rows, cursor=request.get("cursor"),
+                    limit=min(5, int(request.get("limit", 4))),
+                    query=filter_query, role=role)
+                projected.pop("projection", None)
+                projected.pop("binding", None)
+                projected.pop("_artifact_id", None)
+                result = {**projected, **page}
+                result["schema"] = projected["schema"]
+                result.pop("scope", None)
+                used_ids = {sid for row in result.get("rows") or ()
+                            for sid in (row.get("source_counts") or {})}
+                if "sources" in result:
+                    result["sources"] = [src for src in result["sources"]
+                                         if src.get("id") in used_ids]
+                if summary.get("_artifact_id"):
+                    result["summary_ref"] = summary["_artifact_id"]
+                return result
             if name == "operator_catalog":
                 value = data.get("operator_catalog") or {}
                 names = request.get("operator_names") or sorted(value)
@@ -838,6 +1726,9 @@ class EvidenceToolbox:
                             "context": {"data_id": data_id}}
                 return {"status": "ok", "data_id": data_id,
                         "path": value["path"], "final": value["final"],
+                        "training_position": value.get("training_position"),
+                        "outer_round": value.get("outer_round"),
+                        "inner_attempt": value.get("inner_attempt"),
                         "total": len(value["path"]), "has_more": False,
                         "next_cursor": None, "flow_id": self.flow["flow_id"]}
             if name == "nice_validity":
@@ -866,6 +1757,8 @@ class EvidenceToolbox:
                         if value is not None:
                             vals.append(float(value))
                     vals.sort()
+                    if nice.get("aggregation") == "skill_conditioned_v1":
+                        vals = [v for v, _ in (skill_rows(nice, skill) or [])] if skill in nice.get("skill_scores", {}) else []
                     if vals:
                         def q(p):
                             pos = (len(vals) - 1) * p
@@ -879,7 +1772,7 @@ class EvidenceToolbox:
                     else:
                         stats = {"count": 0, "comparable_count": 0,
                                  "reason": "MISSING_COVERAGE_OR_ALL_ZERO"}
-                    if skill in best_scores:
+                    if vals and best_scores.get(skill, {}).get("mean") is not None:
                         stats["vs_round_best"] = stats.get("mean",
                                                          0) - float(best_scores[skill].get("mean", 0))
                     out[skill] = stats
@@ -894,10 +1787,17 @@ class EvidenceToolbox:
                 nice = self._artifact_value(request.get("nice_ref"), role=role,
                                             check_scope=True, expected_kinds={"nice_raw"})
                 nice = nice if nice is not None else data.get("nice") or {}
-                distribution = nice.get("distribution")
-                if distribution is None and nice.get("sample_scores"):
-                    distribution = nice_distribution(nice)
-                return {"status": "ok", "rows": [distribution or {}],
+                source = nice.get("distribution")
+                if source is None and nice.get("sample_scores"):
+                    source = nice_distribution(nice)
+                projected = project_nice_distribution(source)
+                if projected is None:
+                    return {"status": "unavailable",
+                            "reason": "NO_VALID_AGGREGATE_DISTRIBUTION",
+                            "retryable": False,
+                            "rows": [], "total": 0, "has_more": False,
+                            "next_cursor": None}
+                return {"status": "ok", "rows": [projected],
                         "total": 1, "has_more": False, "next_cursor": None}
             if name == "nice_sample_scores":
                 nice = self._artifact_value(request.get("nice_ref"), role=role,
@@ -929,6 +1829,10 @@ class EvidenceToolbox:
                                for key, value in scores.items()),
                               key=lambda row: (row["score"], row["sample_id"]))
                 strategy = request.get("strategy", "low_tail")
+                if request.get("skill") and nice.get("aggregation") == "skill_conditioned_v1":
+                    skill = request["skill"]
+                    pairs = skill_rows(nice, skill) if skill in (nice.get("skill_scores") or {}) else None
+                    rows = [{"sample_id": key, "score": v} for v, key in pairs or ()]
                 if strategy == "high_tail":
                     rows = list(reversed(rows))
                 elif strategy == "median":
@@ -1095,6 +1999,10 @@ class EvidenceToolbox:
                           "hypotheses": report["hypotheses"], "unresolved": report["unresolved"],
                           "citation_index": [{"id": f"q{i}", "tool": q["tool"], "conclusion": q["conclusion"]}
                                              for i, q in enumerate(report.get("questions") or [])]}
+                if report.get("feedback_only"):
+                    result.update(feedback_only=True, measured_feedback=report["measured_feedback"])
+                if report.get("skill_feedback"):
+                    result["skill_feedback"] = report["skill_feedback"]
             else:
                 result = {"observations": self.leval.investigate()["observations"]}
         elif name == "dry_run_program":
@@ -1134,6 +2042,10 @@ class EvidenceToolbox:
             raise ValueError("Unhandled tool")
         text = json.dumps(result, ensure_ascii=False, allow_nan=False)
         self.full_results.append(result)
+        projected = _stage_projection(name, result, self.max_result_chars)
+        if projected is not result:
+            result = projected
+            text = json.dumps(result, ensure_ascii=False, allow_nan=False)
         truncated = False
         if (name in self.STAGE_NAMES.get(role, ())
                 and len(text) > self.max_result_chars):
@@ -1159,6 +2071,10 @@ class EvidenceToolbox:
         return result
 
     def call(self, role, name, request=None, *, source="explicit"):
+        if not self.trace_enabled and name in self.NO_TRACE_TOOLS:
+            return {"status": "blocked", "error_code": "TRACE_DISABLED_BY_VARIANT",
+                    "retryable": False,
+                    "message": "This tool is not in the no-trace whitelist"}
         if self.runtime is not None:
             return self.runtime.run_tool(role, name, request or {},
                                          lambda: self._call(role, name, request),
@@ -1169,17 +2085,13 @@ class EvidenceToolbox:
     def tools_by_role(self):
         """Build harness-managed smolagents tools; no shell/Python/file tools."""
         from self_curate.agents.smol_client import bind_role_tool
-        from self_curate.agents.stage_artifacts import described_tools
-
-        schemas = described_tools()
         result = {}
         for role, names in self.NAMES.items():
             tools = []
             for name in names:
-                schema = schemas.get(name)
-                description = ("Deterministic stage evidence tool " + name +
-                               ". Input is a JSON object with exactly these fields: " +
-                               json.dumps(schema or {"request": "object"}))
+                if not self.trace_enabled and name in self.NO_TRACE_TOOLS:
+                    continue
+                description = "Deterministic stage evidence tool " + name
                 tools.append(bind_role_tool(
                     name, description,
                     (lambda request, role=role, name=name: self.call(role, name, request))))
@@ -1430,6 +2342,19 @@ class LiveToolbox:
 
     def call(self, role, name, request=None, *, source="native", new_operation=False):
         require(self.current is not None, "No evidence toolbox is bound")
+        if (not getattr(self.current, "trace_enabled", True)
+                and name in getattr(self.current, "NO_TRACE_TOOLS", ())):
+            return {"status": "blocked", "error_code": "TRACE_DISABLED_BY_VARIANT",
+                    "retryable": False,
+                    "message": "This tool is not in the no-trace whitelist"}
+        # Bind omitted references before replay lookup and observation capture.
+        if name in ("nice_validity", "nice_distribution", "representative_samples",
+                    "nice_sample_scores", "metric_score_profile") and isinstance(request, (dict, type(None))):
+            ref = (getattr(self.current, "stage_data", {}).get("input_refs") or {}).get("nice_ref")
+            if ref and "nice_ref" not in (request or {}):
+                from self_curate.agents.stage_artifacts import described_tools
+                if "nice_ref" in described_tools().get(name, {}):
+                    request = dict(request or {}, nice_ref=ref)
         if name == "request_recompute" and self.budget is not None:
             return self._call_side_effect(role, name, request, source,
                                           new_operation=new_operation)
@@ -1438,15 +2363,20 @@ class LiveToolbox:
             token = self.budget.reserve(
                 tool=name, request=request or {}, source=source,
                 side_effect=False, role=role,
+                replay=not (getattr(self, "refresh_feedback_reads", False)
+                            and role in ("leval", "lopt")),
             )
             if token.replayed:
+                self.calls.append({"role": role, "tool": name, "request": request or {},
+                                   "observation": token.observation, "source": "replay"})
                 return token.observation
         try:
+            before = len(getattr(self.current, "full_results", ()))
             result = self.current._call(role, name, request)
             full = (self.current.full_results[-1]
-                    if getattr(self.current, "full_results", None) else result)
+                    if len(getattr(self.current, "full_results", ())) > before else result)
             result_ref = self._persist_result(role, name, request, full)
-            bounded = self._bounded(result)
+            bounded = self._bounded(_stage_projection(name, result, self.max_result_chars))
             if token is not None:
                 self.budget.complete(token, observation=bounded, result_ref=result_ref)
             self.calls.append({"role": role, "tool": name, "request": request or {},

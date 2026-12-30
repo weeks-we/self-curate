@@ -108,6 +108,7 @@ class FrameworkNICETarget:
     rollout_rewards: list
     generated_token_gradients: list
     skill: str | None = None
+    source_data_id: str | None = None
 
 
 @dataclass
@@ -355,30 +356,42 @@ def _skill_conditioned(matrix, *, targets, samples, main_skills, skill_by_sample
     }
 
 
-def evaluate_actual_batch(*, batch_id: str, training_order, samples, targets, asset,
-                          config, skill_by_sample=None):
-    require(training_order, "NICE cannot evaluate an empty batch")
-    require(list(training_order) == [s.sample_id for s in samples],
-            "NICE samples must preserve the exact BatchManifest training order")
-    require(len(samples) > 0, "NICE cannot evaluate an empty batch")
-    if not asset.adam_state or not asset.adam_identity:
-        raise FrameworkNICEResourceError(
-            "missing_scoring_checkpoint_or_adam: a read-only named Adam state is required",
-            missing=["scoring_checkpoint_or_adam"],
-        )
-    require(asset.coordinates, "Adam parameter coordinates are required")
-    _validate_asset(asset, config)
-    import copy
-    adam_before = copy.deepcopy(asset.adam_state)
-    target_vectors = target_vector(targets, config=config, asset=asset)
-    sample_vectors = [candidate_vector(sample, config=config, asset=asset) for sample in samples]
+def _finish_projected_batch(*, batch_id, training_order, samples, targets, asset,
+                            config, skill_by_sample, projected_samples,
+                            projected_targets, nonzero):
+    """Shared NICE report/aggregation for already-projected coordinates.
+
+    The projection is linear on raw target directions and is applied to the
+    Adam-transformed candidate vector before projection by the caller.  This
+    keeps the production evaluator from materializing full LoRA gradients per
+    rollout/task while preserving the exact EXP001 NICE formulas.
+    """
     import numpy as np
-    nonzero = [bool(np.any(v != 0.0)) for v in target_vectors]
+    def _rewards(target):
+        values = getattr(target, "rollout_rewards", None)
+        if values is None:
+            values = getattr(target, "rewards", ())
+        return list(values or ())
+    zero_reward_counts = [sum(1 for value in _rewards(t)
+                              if float(value) == 0.0) for t in targets]
+    skill_to_task = {}
+    for target in targets:
+        skill = getattr(target, "skill", None)
+        if skill:
+            skill_to_task.setdefault(str(skill), []).append(target.task_id)
+    reward_counts = [len(_rewards(t)) for t in targets]
     base = {
         "schema": "framework-nice-report-v2", "config_identity": config.identity(),
         "batch_id": batch_id, "training_order": list(training_order),
         "task_ids": [t.task_id for t in targets],
+        "skill_to_task": skill_to_task,
         "denominator": config.rollouts_per_task,
+        "rollouts_per_task": config.rollouts_per_task,
+        "actual_total_rollouts": int(sum(reward_counts)),
+        "reward_count": int(sum(reward_counts)),
+        "zero_reward_count": int(sum(zero_reward_counts)),
+        "valid_direction_count": int(sum(any(float(x) != 0.0 for x in _rewards(t))
+                                         for t in targets)),
         "aggregation": config.aggregation,
         "sample_ids": [s.sample_id for s in samples],
         "scoring_model_ref": asset.scoring_model_ref, "adam_identity": asset.adam_identity,
@@ -390,25 +403,24 @@ def evaluate_actual_batch(*, batch_id: str, training_order, samples, targets, as
         return {**base, "sample_scores": {}, "batch_surrogate": None,
                 "batch_reduction": config.batch_reduction,
                 "comparable": False, "reason": "ALL_VALIDATION_DIRECTIONS_ZERO"}
-    projected_targets = [count_sketch(v, config.projection_dimension, config.projection_seed)
-                         for v in target_vectors]
-    projected_samples = [count_sketch(v, config.projection_dimension, config.projection_seed)
-                         for v in sample_vectors]
     matrix = score_matrix(projected_samples, projected_targets)
     per_sample = [max(row) for row in matrix]
-    sample_scores = {
-        sample.sample_id: {
+    from self_curate.experiments.ordinary.observability import progress as _progress
+    progress_task = _progress("NICE ?????", len(samples), unit="??")
+    sample_scores = {}
+    for i, sample in enumerate(samples):
+        sample_scores[sample.sample_id] = {
             "task_scores": {target.task_id: float(matrix[i][j])
                             for j, target in enumerate(targets)},
             "max": float(per_sample[i]),
         }
-        for i, sample in enumerate(samples)
-    }
+        progress_task.advance()
     if config.aggregation == "skill_conditioned_v1":
         aggregate = _skill_conditioned(
             matrix, targets=targets, samples=samples,
             main_skills=config.main_skills, skill_by_sample=skill_by_sample)
         if not aggregate["comparable"]:
+            progress_task.finish("completed")
             return {**base, "sample_scores": sample_scores,
                     "batch_surrogate": None, "batch_reduction": config.batch_reduction,
                     "comparable": False, "reason": aggregate["reason"],
@@ -428,7 +440,101 @@ def evaluate_actual_batch(*, batch_id: str, training_order, samples, targets, as
     else:
         batch_value = math.fsum(per_sample) / len(per_sample)
         extra = {"batch_reduction": config.batch_reduction}
-    if not _state_equal(adam_before, asset.adam_state):
-        raise FrameworkNICEInvalid("Read-only Adam state changed during evaluation")
+    progress_task.finish("completed")
     return {**base, "sample_scores": sample_scores, "batch_surrogate": float(batch_value),
             **extra, "comparable": True, "reason": None}
+
+
+def evaluate_actual_batch(*, batch_id: str, training_order, samples, targets, asset,
+                          config, skill_by_sample=None):
+    require(training_order, "NICE cannot evaluate an empty batch")
+    require(list(training_order) == [s.sample_id for s in samples],
+            "NICE samples must preserve the exact BatchManifest training order")
+    require(len(samples) > 0, "NICE cannot evaluate an empty batch")
+    if not asset.adam_state or not asset.adam_identity:
+        raise FrameworkNICEResourceError(
+            "missing_scoring_checkpoint_or_adam: a read-only named Adam state is required",
+            missing=["scoring_checkpoint_or_adam"],
+        )
+    require(asset.coordinates, "Adam parameter coordinates are required")
+    _validate_asset(asset, config)
+    import copy
+    adam_before = copy.deepcopy(asset.adam_state)
+    target_vectors = target_vector(targets, config=config, asset=asset)
+    sample_vectors = [candidate_vector(sample, config=config, asset=asset) for sample in samples]
+    import numpy as np
+    nonzero = [bool(np.any(v != 0.0)) for v in target_vectors]
+    projected_targets = [count_sketch(v, config.projection_dimension, config.projection_seed)
+                         for v in target_vectors]
+    projected_samples = [count_sketch(v, config.projection_dimension, config.projection_seed)
+                         for v in sample_vectors]
+    report = _finish_projected_batch(
+        batch_id=batch_id, training_order=training_order, samples=samples,
+        targets=targets, asset=asset, config=config, skill_by_sample=skill_by_sample,
+        projected_samples=projected_samples, projected_targets=projected_targets,
+        nonzero=nonzero)
+    if not _state_equal(adam_before, asset.adam_state):
+        raise FrameworkNICEInvalid("Read-only Adam state changed during evaluation")
+    return report
+
+
+def evaluate_projected_batch(*, batch_id: str, training_order, samples, targets, asset,
+                             config, projected_samples, projected_targets,
+                             skill_by_sample=None, target_nonzero=None):
+    """Evaluate already projected NICE coordinates with identical math.
+
+    Callers must produce projected target vectors by the same linear
+    CountSketch applied to the reward-weighted SUM-NLL target and projected
+    sample vectors by applying the same CountSketch *after* the read-only named
+    Adam transform.  Full raw per-task/per-sample gradients then need not be
+    materialized; projection streams directly from live autograd gradients.
+    """
+    require(training_order, "NICE cannot evaluate an empty batch")
+    require(list(training_order) == [s.sample_id for s in samples],
+            "NICE samples must preserve the exact BatchManifest training order")
+    require(len(samples) > 0, "NICE cannot evaluate an empty batch")
+    if not asset.adam_state or not asset.adam_identity:
+        raise FrameworkNICEResourceError(
+            "missing_scoring_checkpoint_or_adam: a read-only named Adam state is required",
+            missing=["scoring_checkpoint_or_adam"],
+        )
+    require(asset.coordinates, "Adam parameter coordinates are required")
+    _validate_asset(asset, config)
+    import copy
+    import numpy as np
+    require(len(targets) == config.tasks, "NICE target count differs from config")
+    require(len(projected_samples) == len(samples), "Projected sample count differs")
+    require(len(projected_targets) == len(targets), "Projected target count differs")
+    dimension = config.projection_dimension
+    def _projected(value, label):
+        array = np.asarray(value, dtype=np.float64)
+        require(array.ndim == 1 and len(array) == dimension
+                and np.isfinite(array).all(),
+                label + " must be a finite projected vector")
+        return array
+    projected_samples = [_projected(v, "Projected sample") for v in projected_samples]
+    projected_targets = [_projected(v, "Projected target") for v in projected_targets]
+    for target in targets:
+        rewards = list(getattr(target, "rollout_rewards", None)
+                       or getattr(target, "rewards", ()) or ())
+        require(len(rewards) == config.rollouts_per_task,
+                "Each target task needs exactly M reward vectors")
+        require(all(isinstance(float(r), float) and math.isfinite(float(r))
+                    for r in rewards), "Reward must be finite")
+    for sample in samples:
+        require(sample.supervised_token_gradients,
+                "Candidate has no supervised token gradients")
+    adam_before = copy.deepcopy(asset.adam_state)
+    if target_nonzero is None:
+        nonzero = [bool(np.any(v != 0.0)) for v in projected_targets]
+    else:
+        require(len(target_nonzero) == len(targets), "Target nonzero flags differ")
+        nonzero = [bool(v) for v in target_nonzero]
+    report = _finish_projected_batch(
+        batch_id=batch_id, training_order=training_order, samples=samples,
+        targets=targets, asset=asset, config=config, skill_by_sample=skill_by_sample,
+        projected_samples=projected_samples, projected_targets=projected_targets,
+        nonzero=nonzero)
+    if not _state_equal(adam_before, asset.adam_state):
+        raise FrameworkNICEInvalid("Read-only Adam state changed during evaluation")
+    return report

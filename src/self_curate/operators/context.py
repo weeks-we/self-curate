@@ -87,7 +87,7 @@ class BudgetPolicy(Record):
             type(self.deduplicate_content) is bool,
             "deduplicate_content must be boolean",
         )
-        require(self.algorithm == "ordered-greedy-v1", "Unsupported packer algorithm")
+        require(self.algorithm in ("ordered-greedy-v1", "quota-token-fair-v1"), "Unsupported packer algorithm")
 
     @property
     def minimum(self):
@@ -217,6 +217,7 @@ class ExecutionContext:
     training_seed: int = 0
     training_order: str = "seeded"
     max_nodes: int = 128
+    length_policy: str = "strict"
     _proofs: object = field(init=False, repr=False, compare=False)
     snapshot_hash: str = field(init=False)
     policy_hash: str = field(init=False)
@@ -257,6 +258,7 @@ class ExecutionContext:
             self.similarities is None or isinstance(self.similarities, SimilarityTable),
             "Invalid semantic context",
         )
+        require(self.length_policy in ("strict", "last_skip_if_infeasible_v1"), "Invalid length policy")
         integer(self.training_seed, "training_seed")
         integer(self.max_nodes, "max_nodes", 1)
         require(
@@ -301,6 +303,7 @@ class ExecutionContext:
                     "training_seed": self.training_seed,
                     "training_order": self.training_order,
                     "operator_version": OPERATOR_VERSION,
+                    **({"length_policy": self.length_policy} if self.length_policy != "strict" else {}),
                 }
             ),
         )
@@ -321,6 +324,7 @@ class ExecutionContext:
             "training_order": self.training_order,
             "max_nodes": self.max_nodes,
             "operator_version": OPERATOR_VERSION,
+            **({"length_policy": self.length_policy} if self.length_policy != "strict" else {}),
         }
 
     def signal_context(self, scope, skill, reference_group):
@@ -334,6 +338,8 @@ class ExecutionContext:
                 "No fixed signal backend context for requested scope",
                 scope=scope,
                 skill=skill,
+                registered_scopes=[{"scope": s.spec.scope, "skill": s.spec.skill}
+                                   for s in self.signals],
             )
         reference = None
         if reference_group is not None:
@@ -371,6 +377,7 @@ class ExecutionContext:
             "training_order": self.training_order,
             "max_nodes": self.max_nodes,
             "operator_version": OPERATOR_VERSION,
+            **({"length_policy": self.length_policy} if self.length_policy != "strict" else {}),
         }
 
 
@@ -388,6 +395,7 @@ def parse_context(value, view):
                 "max_nodes",
                 "snapshot_hash",
                 "operator_version",
+                "length_policy",
             ),
         )
         require(value["schema_version"] == "1", "Unsupported context schema")
@@ -460,6 +468,7 @@ def parse_context(value, view):
             value.get("training_seed", 0),
             value.get("training_order", "seeded"),
             value.get("max_nodes", 128),
+            value.get("length_policy", "strict"),
         )
         if "snapshot_hash" in value:
             require(

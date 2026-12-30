@@ -80,50 +80,166 @@ class UDSSelector:
         }
 
     # -- one candidate microbatch --------------------------------------
-    def select_indices(self, logits, *, sample_ids=None, step=None, mask=None):
-        array = np.asarray(logits, dtype=np.float32)
+    def _score_torch(self, array, *, torch, mask_t=None, chunk_size=None):
         if array.ndim != 3:
             raise BaselineError(Codes.INVALID_SCORE, "UDS expects logits of shape (B, T, V)", shape=list(array.shape))
         batch, seq_len, vocab = array.shape
-        if mask is not None:
-            if hasattr(mask, "detach"):
-                mask = mask.detach().to("cpu").numpy()
-            mask_array = np.asarray(mask)
-            if mask_array.ndim != 2 or mask_array.shape != (batch, seq_len):
-                raise BaselineError(
-                    Codes.INVALID_SCORE,
-                    "UDS padding mask must match (B, T)",
-                    shape=list(mask_array.shape),
-                    logits=list(array.shape),
-                )
-            # Right padding is zero already, but masking explicitly makes the
-            # scoring independent of the collator and catches left padding.
-            array = array.copy()
-            array[mask_array == 0] = 0.0
+        if batch < 1:
+            raise BaselineError(Codes.INVALID_SCORE, "UDS candidate batch is empty", shape=list(array.shape))
         if vocab != self.vocab_size:
-            raise BaselineError(
-                Codes.INVALID_SCORE,
-                "Logits vocabulary does not match the configured text vocab",
-                got=vocab,
-                expected=self.vocab_size,
-            )
-        if self.k_base > batch:
-            # Tail microbatch: train every row that exists and record the shortfall.
+            raise BaselineError(Codes.INVALID_SCORE, "Logits vocabulary does not match the configured text vocab",
+                                got=vocab, expected=self.vocab_size)
+        if mask_t is not None:
+            if tuple(mask_t.shape) != (batch, seq_len):
+                raise BaselineError(Codes.INVALID_SCORE, "UDS padding mask must match (B, T)",
+                                    shape=list(mask_t.shape), logits=list(array.shape))
+        if seq_len > self.projector.T:
+            raise BaselineError(Codes.INVALID_SCORE,
+                                "Sequence is longer than the projector's fixed T; upstream assumes L == max_seq_len",
+                                got=seq_len, T=self.projector.T)
+        steps = int(chunk_size) if chunk_size else batch
+        if steps < 1:
+            raise BaselineError(Codes.INVALID_CONFIG, "UDS scoring chunk_size must be positive", value=chunk_size)
+        projector = self.projector
+        utility_chunks, projected_chunks = [], []
+        with torch.no_grad():
+            d2 = torch.as_tensor(projector.d2, dtype=torch.float32, device=array.device)
+            idx2 = torch.as_tensor(projector.idx2, dtype=torch.long, device=array.device)
+            d1 = torch.as_tensor(projector.d1, dtype=torch.float32, device=array.device)
+            idx1 = torch.as_tensor(projector.idx1, dtype=torch.long, device=array.device)
+            for start in range(0, batch, steps):
+                stop = min(batch, start + steps)
+                chunk = array[start:stop].detach()
+                if mask_t is not None:
+                    chunk = chunk.masked_fill(mask_t[start:stop].unsqueeze(-1) == 0, 0.0)
+                values = chunk.float()
+                utility_t = torch.linalg.svdvals(values).sum(dim=-1)
+                if seq_len < projector.T:
+                    padded = values.new_zeros((stop - start, projector.T, vocab))
+                    padded[:, :seq_len, :] = values
+                    values = padded
+                transformed = values * d2
+                transformed = torch.fft.fft(transformed, dim=-1).real
+                transformed = transformed[..., idx2] * projector.scale_r
+                transformed = transformed * d1.view(1, projector.T, 1)
+                transformed = torch.fft.fft(transformed, dim=1).real
+                transformed = transformed[:, idx1, :] * projector.scale_l
+                projected_t = transformed.reshape(stop - start, -1)
+                utility_chunks.append(utility_t.detach().to(dtype=torch.float64).cpu().numpy())
+                projected_chunks.append(projected_t.detach().to(dtype=torch.float32).cpu().numpy())
+        utility = np.concatenate(utility_chunks, axis=0)
+        projected = np.concatenate(projected_chunks, axis=0)
+        return utility, projected
+
+    def _score_numpy(self, array, *, chunk_size=None):
+        batch, seq_len, vocab = array.shape
+        if batch < 1:
+            raise BaselineError(Codes.INVALID_SCORE, "UDS candidate batch is empty", shape=list(array.shape))
+        if vocab != self.vocab_size:
+            raise BaselineError(Codes.INVALID_SCORE, "Logits vocabulary does not match the configured text vocab",
+                                got=vocab, expected=self.vocab_size)
+        steps = int(chunk_size) if chunk_size else batch
+        if steps < 1:
+            raise BaselineError(Codes.INVALID_CONFIG, "UDS scoring chunk_size must be positive", value=chunk_size)
+        utility_chunks, projected_chunks = [], []
+        for start in range(0, batch, steps):
+            stop = min(batch, start + steps)
+            rows = array[start:stop]
+            utility_chunks.append(np.array([nuclear_norm(rows[i]) for i in range(stop - start)],
+                                           dtype=np.float64))
+            projected_chunks.append(np.stack([self.projector.project(rows[i])
+                                              for i in range(stop - start)]))
+        return (np.concatenate(utility_chunks, axis=0),
+                np.concatenate(projected_chunks, axis=0))
+
+    def select_indices(self, logits, *, sample_ids=None, step=None, mask=None,
+                       k_limit=None, chunk_size=None):
+        """Select online rows; ``k_limit`` is the global-budget cap for this rank.
+
+        ``chunk_size`` splits candidate scoring/forward within the same logical
+        group, concatenates utility/projection in original order and applies one
+        selection/queue update.  It never turns a 10-candidate group into several
+        independent small groups.
+        """
+        try:
+            import torch
+        except ImportError:  # pragma: no cover - torch is optional for numpy smoke
+            torch = None
+        if isinstance(k_limit, bool) or (k_limit is not None and
+                                         (not isinstance(k_limit, int) or k_limit < 0)):
+            raise BaselineError(Codes.INVALID_CONFIG, "UDS k_limit must be a nonnegative integer",
+                                value=repr(k_limit))
+        if torch is not None and isinstance(logits, torch.Tensor):
+            array = logits.detach()
+            if array.ndim != 3:
+                raise BaselineError(Codes.INVALID_SCORE, "UDS expects logits of shape (B, T, V)", shape=list(array.shape))
+            batch, seq_len, vocab = array.shape
+            mask_t = None
+            if mask is not None:
+                if torch.is_tensor(mask):
+                    mask_t = mask.detach().to(device=array.device)
+                else:
+                    mask_t = torch.as_tensor(np.asarray(mask), device=array.device)
+                if mask_t.ndim != 2 or tuple(mask_t.shape) != (batch, seq_len):
+                    raise BaselineError(Codes.INVALID_SCORE, "UDS padding mask must match (B, T)",
+                                        shape=list(mask_t.shape), logits=list(array.shape))
+            utility, projected = self._score_torch(array, torch=torch, mask_t=mask_t,
+                                                   chunk_size=chunk_size)
+        else:
+            array = np.asarray(logits, dtype=np.float32)
+            if array.ndim != 3:
+                raise BaselineError(Codes.INVALID_SCORE, "UDS expects logits of shape (B, T, V)", shape=list(array.shape))
+            batch, seq_len, vocab = array.shape
+            if batch < 1:
+                raise BaselineError(Codes.INVALID_SCORE, "UDS candidate batch is empty", shape=list(array.shape))
+            if mask is not None:
+                if hasattr(mask, "detach"):
+                    mask = mask.detach().to("cpu").numpy()
+                mask_array = np.asarray(mask)
+                if mask_array.ndim != 2 or mask_array.shape != (batch, seq_len):
+                    raise BaselineError(Codes.INVALID_SCORE, "UDS padding mask must match (B, T)",
+                                        shape=list(mask_array.shape), logits=list(array.shape))
+                array = array.copy()
+                array[mask_array == 0] = 0.0
+            utility, projected = self._score_numpy(array, chunk_size=chunk_size)
+        if tuple(utility.shape) != (batch,) or tuple(projected.shape[0:1]) != (batch,):
+            raise BaselineError(Codes.INVALID_SCORE, "UDS scorer output does not match candidate batch",
+                                utility=list(utility.shape), projected=list(projected.shape))
+        requested = self.k_base if k_limit is None else int(k_limit)
+        if requested > batch:
+            # Tail microbatch: never add rows; train/select what exists and record shortfall.
             k = batch
             tail = True
         else:
-            k = self.k_base
-            tail = False
+            k = requested
+            tail = self.k_base > batch
         sampling = self.start_sampling_step == 0 or (step is not None and step >= self.start_sampling_step)
+        base_meta = {"sampling": sampling, "step": step, "candidate_batch": batch,
+                     "tail": tail, "chunk_size": chunk_size or batch,
+                     "k_limit": k_limit}
+        if k == 0:
+            # Candidate forward/score is still recorded, but no row updates and
+            # the queue is intentionally unchanged.
+            meta = {**base_meta, "selected": 0, "sampling": sampling,
+                    "selected_indices": [], "selected_ids": [],
+                    "utility": utility.tolist(),
+                    "diversity": self.queue.mean_distance(projected).astype(np.float64).tolist(),
+                    "combined": [], "queue_count": self.queue.count,
+                    "budget_zero_selection": True}
+            self.selected_history.append({
+                "step": step, "selected_indices": [], "selected_ids": [],
+                "utility": utility.tolist(), "selected": 0,
+                "budget_zero_selection": True, "queue_count": self.queue.count,
+            })
+            self.steps += 1
+            return [], meta
         if not sampling:
-            return list(range(batch)), {"sampling": False, "step": step, "tail": tail}
-
-        utility = np.array([nuclear_norm(array[i]) for i in range(batch)], dtype=np.float64)
-        projected = np.stack([self.projector.project(array[i]) for i in range(batch)])
+            selected = list(range(batch))[:k]
+            meta = {**base_meta, "selected": len(selected),
+                    "selected_ids": None if sample_ids is None else [sample_ids[i] for i in selected]}
+            return selected, meta
         diversity = self.queue.mean_distance(projected).astype(np.float64)
         combined = combined_scores(utility, diversity, self.alpha)
-        # Upstream torch.topk(sorted=False); the *set* is what matters, so sort by
-        # score then index to make replays byte-identical.
         order = sorted(range(batch), key=lambda i: (-combined[i], i))
         selected = order[:k]
         self.queue.push(projected[selected])
@@ -141,21 +257,21 @@ class UDSSelector:
                 "diversity": diversity.tolist(),
                 "combined": combined.tolist(),
                 "queue_count": self.queue.count,
+                "chunk_size": chunk_size,
+                "k_limit": k_limit,
             }
         )
         return selected, {
-            "sampling": True,
-            "step": step,
-            "candidate_batch": batch,
+            **base_meta,
             "selected": k,
-            "tail": tail,
             "utility": utility.tolist(),
             "diversity": diversity.tolist(),
             "combined": combined.tolist(),
             "selected_ids": ids,
+            "selected_indices": selected,
+            "queue_count": self.queue.count,
         }
 
-    # -- OnlineSelector ------------------------------------------------
     def score_and_select(self, candidate_batch, model_state, ctx: Context):
         logits = candidate_batch["logits"]
         return self.select_indices(

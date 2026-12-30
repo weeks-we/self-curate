@@ -1,0 +1,58 @@
+[
+  {
+    "interface": "paid_models",
+    "endpoint": "https://opencode.ai/inference/openai/v1",
+    "requested_model": "deepseek-v4.1-flash",
+    "thinking": {
+      "type": "disabled"
+    },
+    "time_utc": "2026-12-30T10:08:27Z",
+    "http": 402,
+    "error_summary": "Paid API balance empty; Go subscription is not balance."
+  },
+  {
+    "interface": "go_diagnostic_only",
+    "endpoint": "https://opencode.ai/inference/go/openai/v1",
+    "requested_model": "deepseek-v4.1-flash",
+    "thinking": {
+      "type": "disabled"
+    },
+    "time_utc": "2026-12-30T10:08:28Z",
+    "http": 200,
+    "response_model": "deepseek-v4.1-flash",
+    "finish_reason": "stop",
+    "content": "{\"ok\":true}",
+    "reasoning_present": false,
+    "usage": {
+      "prompt_tokens": 15,
+      "completion_tokens": 6,
+      "total_tokens": 21,
+      "prompt_tokens_details": {
+        "audio_tokens": 0,
+        "cached_tokens": 0,
+        "cache_creation_input_tokens": 0,
+        "cache_write_tokens": 0
+      },
+      "completion_tokens_details": {
+        "accepted_prediction_tokens": 0,
+        "audio_tokens": 0,
+        "reasoning_tokens": 0,
+        "rejected_prediction_tokens": 0
+      },
+      "cost": 0,
+      "opencode": {
+        "billing_source": "go",
+        "list_cost": 5.85e-06,
+        "allowance": 3.51e-06,
+        "tokens": {
+          "input": 15,
+          "output": 6,
+          "reasoning": 0,
+          "cache_read": 0,
+          "cache_write_5m": 0,
+          "cache_write_1h": 0
+        }
+      }
+    }
+  }
+]

@@ -13,6 +13,7 @@ trainer, an evaluator, a benchmark matrix or a GPU launcher.
 - Code: `src/self_curate/baselines/`
 - Configs: `configs/baselines/`
 - Entry points: `python -m self_curate.baselines <command>` and `scripts/baselines/*.py`
+- GIP+SC details/commands/server prompt: [GIP_SC_ZH.md](GIP_SC_ZH.md)
 - Audit/reports: this directory
 - Data, weights, caches, run outputs: never tracked (`runs/` is ignored)
 
@@ -49,6 +50,7 @@ resource is missing (weights, SAE, API, container). No method here is
 | Method | Status | Search budget / basis | What blocks a formal run |
 |---|---|---|---|
 | length | implemented | none (single ranking pass); target tokenizer, ID tie-break | server model/pool/LR/tokenizer |
+| gip_sc (GIP+SC) | implemented (local CPU/tiny verified; formal ModernBERT pending server freeze) | static GIP residual greedy K; ModernBERT-Base vectors cached; paper Algorithm 1 Eq.9 lambda=1 | real ModernBERT-Base frozen commit/weights/tokenizer, resolved formal config, server training assets; final plan-anchored training gate documented in `GIP_SC_ZH.md` §9 |
 | full, random-static | **reused (EXP001)** | no search | attach and verify the existing receipt; not rerun |
 | superfiltering | implemented (GPU scorer) | local fixed GPT-2 124M revision; `sample_num=int(52002*sample_rate)`, threshold 1; reject over-context | local GPT-2 weights/tokenizer at pinned revision; GPU not required |
 | less | implemented (GPU collector) | warmup 5% × 4 epochs, all checkpoints, trak 8192, train adam / dev sgd | trak/fast_jl, warmup adapter + optimizer state; real 9B numerics |
@@ -69,6 +71,10 @@ python -m self_curate.baselines plan   --config configs/baselines/exp-baselines.
 python -m self_curate.baselines select --config <resolved-config> --pool <pool-dir> --method random_static --out runs/baselines/random-static
 python -m self_curate.baselines costs  --ledger runs/baselines/random-static/budget_ledger.jsonl
 python -m self_curate.baselines matrix --config configs/baselines/exp-baselines.json --out runs/baselines/matrix
+# GIP+SC: freeze ModernBERT on preparation host, then offline preflight/vectors/select
+python -m self_curate.baselines gip-vector-preflight --pool <pool-dir> --encoder-model <local-encoder> --encoder-lock <encoder-lock.json>
+python -m self_curate.baselines gip-vectors --pool <pool-dir> --encoder-model <local-encoder> --encoder-lock <encoder-lock.json> --out <vectors-dir> --device cpu
+python -m self_curate.baselines select --config <resolved-config> --pool <pool-dir> --method gip_sc --vector-manifest <vectors-dir> --out <selection-dir>
 ```
 
 `select` refuses unresolved production fields; `--dry-run` behaviour is the

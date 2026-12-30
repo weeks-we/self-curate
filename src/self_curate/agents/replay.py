@@ -26,6 +26,12 @@ class ReplayClient:
         return self.inner.model_ref
 
     @property
+    def wire_budget_owner(self):
+        # Replay preserves request payloads. GPU role proxies forward this
+        # capability to the same Smol client that sends each guarded request.
+        return getattr(self.inner, "wire_budget_owner", None)
+
+    @property
     def max_tokens(self):
         return getattr(self.inner, "max_tokens", None)
 
@@ -36,9 +42,13 @@ class ReplayClient:
     def generate_json(self, *, role, system_prompt, payload, timeout_seconds):
         key = digest({"role": role, "system": system_prompt, "payload": payload,
                       "timeout": timeout_seconds})
-        path = self.root / (key + ".json")
+        # Keep the on-disk name short enough for Windows path limits; the full
+        # request identity remains inside the record and is verified on read.
+        path = self.root / (key[:24] + ".json")
         if path.is_file():
             saved = read(path)
+            if saved.get("request_hash") != key:
+                raise ValueError("Replay prefix collision")
             self.replayed += 1
             return saved["response"]
         response = self.inner.generate_json(

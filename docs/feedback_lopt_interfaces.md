@@ -115,3 +115,10 @@ def generate_json(*, role, system_prompt, payload, timeout_seconds) -> dict:
 2. 接入统一的真实 SharedModelClient，实施传输超时与角色上下文隔离；对比规则和模型提案。
 3. 单独实现 P2 调度器：有限候选搜索、真实估值比较、历史最佳 manifest、恢复和成本扣账；不把本轮单步候选直接当最佳。
 4. 最后接训练与接受模块，只训练已验证的历史最佳精确 batch，保持最终测试隔离。
+
+## 2026-12-22 knowledge_forms_v1 接口补充
+
+- 新协议 `guided-knowledge-forms-v1` 仅在显式 `guided_forms` 配置或 `SELF_CURATE_GUIDED_FORMS=1` 下启用；旧 `ValidityRequest/Result`、`ProgramSpec`、`LevalFeedback` 等 0.9.0 契约语义未改。新协议只把模型表单编译回既有契约：`round_policy` -> `validate_round_policy`，`initial_program` -> `ProgramSpec`/`skill_branches`/配额/覆盖，`inner_revision` -> 既有 revision 校验与 `LoptEvidenceRunner`，`after_training` -> 程序持有 `deterministic_comparison` 四字段。
+- 新增只读 `skill_distribution_summary` 工具（`EvidenceToolbox` lopt 工具、stage artifacts schema、guided pagination 有界页数）；响应包含 snapshot/model/SignalSpec/scope 绑定、assistant 与 skill_evidence 分列、多技能重叠分母、N/valid/missing/stale、quantile 算法/ties/small_sample/unavailable 规则。请求 `snapshot_ref` 必须匹配当前绑定；分页超过 `max_pagination_pages` 在模型派发前拒绝。
+- 新协议在 `agents/ordinary.py` 共享构造器上同时供生产与 acceptance 使用；`exp003_bundle.make`、`exp002_formal` 配置校验/物化/验证和 guided acceptance v2 配置都携带显式 `guided_forms` 块。详见 `docs/KNOWLEDGE_FORMS_ZH.md`。
+- 生产 `V3Runner` 通过可选 `snapshot_sync` 回调把当前可见的已绑定 `MetricSnapshot` 传给 `ServerV3BundleRuntime`（策略前为共享 S0 或上一轮已发布快照，刷新后为本轮快照）；`build_skill_distribution_summary(..., snapshot=..., allow_snapshot_superset=True)` 对当前合法 `data_id` 子集做只读聚合，保留冻结快照 `snapshot_hash`、绑定当前合法 `pool_hash`，并按实际单元格的 model/round/spec 身份标注 stale；不新增推理、刷新或持久化索引。

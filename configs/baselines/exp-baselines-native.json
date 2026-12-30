@@ -150,7 +150,8 @@
       "uds",
       "autoselection_k",
       "claude_code_fixed_pool",
-      "ours"
+      "ours",
+      "gip_sc"
     ],
     "base": {},
     "full": {},
@@ -257,10 +258,8 @@
       "max_evaluations": 15,
       "use_ranker": true,
       "sae_path": null,
-      "controller_model_id": "gpt-4o-mini-2024-07-18",
       "final_quota_adapter": "deterministic_terminal_cap",
       "budget_basis": "upstream runs/run_mcts_e2e.sh MAX_EVALUATIONS default 15; paper handoff 10.3/10.7",
-      "controller_protocol": "openai_chat_completions",
       "controller_roles": [
         "proposer",
         "summarizer",
@@ -269,7 +268,6 @@
       "upstream_default_llm_model": "gpt-4o-mini",
       "llm_model_env": "LLM_MODEL",
       "thinking_model_env": "THINKING_MODEL (defaults to LLM_MODEL)",
-      "controller_model_id_status": "fixed_project_choice_exact_id_no_alias",
       "controller_budget": {
         "max_cost_usd": 1,
         "max_input_tokens": 2000000,
@@ -279,22 +277,48 @@
         "scope": "one search; protection cap, not a paper parameter"
       },
       "pool_annotation": "local cached signals (SAE/IFD/varentropy); no paid whole-pool labeling",
-      "controller_base_url": "https://api.openai.com/v1",
       "n_lhs_seeds": 3,
       "stagnation_patience": 4,
       "sampling": {
         "source": "locked upstream MAX_EVALUATIONS=15, N_LHS_SEEDS=3, STAGNATION_PATIENCE=4; other sampling values are read from the locked source",
         "upstream_commit": "28be1ffb84fa7d1870de18c66d170ba279cdd80a"
       },
-      "pricing": {
-        "input_per_mtok": 0.15,
-        "output_per_mtok": 0.6,
-        "cache_read_per_mtok": 0.075,
-        "cache_write_per_mtok": 0.0,
-        "source": "https://openai.com/api/pricing/",
-        "verified_on": "2026-12-02",
-        "note": "official OpenAI gpt-4o-mini standard text prices; automatic cached input is charged at the cache-read rate, no separate cache-write charge"
-      }
+      "controller_retry_policy": {
+        "max_retries": 2,
+        "retry_after_header": "Retry-After",
+        "shared_ledger_gate": true,
+        "unknown_transport_blocks": true
+      },
+      "api_service_profile": "opencode_go",
+      "api_policy_file": "configs/ordinary/api_services.json",
+      "provider_config_ref": "configs/ordinary/api_services.json#profiles.opencode_go",
+      "approved_for_call": false,
+      "usage_confirmation_status": "pending",
+      "historical_candidate": {
+        "provider": "opencode_go",
+        "controller_model_id": "deepseek-v4.1-flash",
+        "controller_base_url": "https://opencode.ai/inference/go/openai/v1",
+        "controller_model_id_status": "fixed_project_choice_exact_id_no_alias",
+        "controller_protocol": "openai_chat_completions",
+        "controller_transport": {
+          "endpoint": "https://opencode.ai/inference/go/openai/v1",
+          "session_header": "x-opencode-session",
+          "session_basis": "stable_per_budget_ledger",
+          "user_agent": "self-curate-baseline-short/1.0",
+          "thinking": "disabled"
+        },
+        "pricing": {
+          "input_per_mtok": 0.3,
+          "output_per_mtok": 1.2,
+          "cache_read_per_mtok": 0.3,
+          "cache_write_per_mtok": 0.3,
+          "source": "https://opencode.ai/inference/go/v1/models",
+          "verified_on": "2026-12-29",
+          "status": "preliminary_ceiling_resolve_before_call",
+          "note": "Formal controller uses OpenCode Go deepseek-v4.1-flash; resolve_catalog replaces these ceiling prices from /v1/models before paid calls. Subscription allowance/list_cost is not cash charge."
+        }
+      },
+      "provider_authority_note": "Provider endpoint/model/terms live in configs/ordinary/api_services.json; this method block keeps search algorithm and budget protection caps only."
     },
     "claude_code_fixed_pool": {
       "cli_version": null,
@@ -336,7 +360,43 @@
         "note": "Claude Sonnet 5.5 standard input/output and prompt-cache read/write rates; cache writes are separated by 5-minute and 1-hour duration"
       }
     },
-    "ours": {}
+    "ours": {},
+    "gip_sc": {
+      "algorithm": "gip_sc_residual_greedy_v1",
+      "lambda": 1.0,
+      "tie_break": "smallest_data_id_on_equal_abs_residual",
+      "numeric_policy": "float32_vectors_sequential_float64_residual_chunk_global_scan_v1",
+      "input_view": "paper_v1",
+      "serialization_version": "gip_sc_fixed_role_text_v1",
+      "pooling": "masked_mean_last_hidden_state",
+      "max_length": 8192,
+      "max_length_note": "ModernBERT-base actual max_position_embeddings, not the paper pretraining 512; extraction rejects rather than truncates",
+      "chunking": "reject_over_length",
+      "batch_size": 32,
+      "device": "cpu",
+      "dtype": "float32",
+      "virtual_tokens_per_credit": "not_used_static_no_remote_api",
+      "encoder": {
+        "model_id": "answerdotai/ModernBERT-base",
+        "hf_url": "https://huggingface.co/answerdotai/ModernBERT-base",
+        "revision": null,
+        "revision_status": "pending_server_freeze_actual_commit_via_gip-freeze-encoder; never fabricated",
+        "model_type": "modernbert",
+        "hidden_size": null,
+        "max_position_embeddings": null,
+        "vocab_size": null,
+        "weights_sha256": null,
+        "tokenizer_sha256": null,
+        "config_sha256": null,
+        "tree_sha256": null,
+        "synthetic": false,
+        "local_files_only": true
+      },
+      "vector_cache": "explicit sharded vector manifest; bound to canonical pool/input/encoder/precision/dimension",
+      "selection_reuse": "same domain/canonical pool/input view/encoder/algorithm/K -> one immutable selection consumed by all target models; different K reuses vectors only",
+      "paper": "GIP: Aligning the Query Space (EMNLP 2026), Algorithm 1 Eq.9 5.1",
+      "adaptation_note": "fixed target-model-independent text: IF Alpaca instruction/context/response with history preserved; Coding canonical problem+starter context+reference solution; Math question-only by default (answer excluded) with separate optional math_question_solution_v1"
+    }
   },
   "runtime": {
     "launch": "manual",
@@ -345,7 +405,9 @@
     "matcher": "cpu_numpy",
     "stop_on_any_failure": true,
     "offline": true,
-    "image_profile": "baselines-cpu+project-gpu"
+    "image_profile": "baselines-cpu+project-gpu",
+    "api_service_profile": "opencode_go",
+    "api_policy_file": "configs/ordinary/api_services.json"
   },
   "approvals": {
     "approved": false,

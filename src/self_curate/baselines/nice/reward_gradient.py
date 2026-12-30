@@ -147,8 +147,12 @@ def build_policy_gradient(
             dimension = batch.reference_gradient.shape if batch.reference_gradient is not None else (1,)
             accumulator = np.zeros(dimension, dtype=np.float64)
     elif rejection and used:
-        # Upstream divides by the number of kept positive samples.
-        accumulator = accumulator / positives if positives else accumulator
+        # Upstream divides by the number of retained samples:
+        # sum(score > rejection_score) (line 439 of upstream collect_grad_reps).
+        # For rejection (threshold 0) this equals positives, but for
+        # hard_rejection the threshold is true_reward - 1e-5, so dividing by
+        # "reward > 0" was wrong whenever a kept rollout had reward <= 0.
+        accumulator = accumulator / used
 
     diagnostics = reward_diagnostics(rewards)
     diagnostics.update(
@@ -213,8 +217,12 @@ def kept_weights(rewards, true_reward, *, policy, tokens, do_normalize=False, wo
         kept.append((index, rewards[index] * scale))
     positives = sum(1 for index, _ in kept if rewards[index] > 0)
     fallback = bool(rejection and not kept and worst_case_protect)
-    if rejection and kept and positives:
-        kept = [(index, weight / positives) for index, weight in kept]
+    if rejection and kept:
+        # Upstream denominator: sum(score > rejection_score) over reward_score.
+        # Every retained entry satisfies score > rejection_score, so this is
+        # len(kept), not the count of strictly positive rewards.
+        denominator = len(kept)
+        kept = [(index, weight / denominator) for index, weight in kept]
     return kept, {
         "rejection": rejection,
         "hard": hard,

@@ -25,7 +25,7 @@ from types import SimpleNamespace
 
 from ..common import digest, read_json, sha256_file, write_json, write_jsonl
 from ..errors import BaselineError, Codes
-from ..reuse import selection_identity
+from ..reuse import selection_identity, tokenization_identity_from_rows
 from ..selection_artifact import publish_selection_artifact
 from . import upstream_lock
 from .features import FEATURE_PATHS, to_extra
@@ -465,6 +465,11 @@ class UpstreamMCTSRunner:
         quota=None,
         pool_fingerprint=None,
         resume=False,
+        model=None,
+        domain=None,
+        profile="transferred_core",
+        config_hash=None,
+        upstream_commit=None,
     ):
         self.upstream = load_upstream()
         self.records = list(records)
@@ -491,6 +496,12 @@ class UpstreamMCTSRunner:
         self.k_exploration = float(k_exploration)
         self.seed = int(seed)
         self.resume = bool(resume)
+        self.model = model or "target_model"
+        self.domain = domain or (records[0].get("domain") if records else None)
+        self.profile = profile or "transferred_core"
+        self.config_hash = config_hash
+        self.upstream_commit = upstream_commit
+        self.run_dir = self.output
 
     def _best_artifact(self, best):
         extra = getattr(getattr(best, "eval_result", None), "extra", None) or {}
@@ -542,7 +553,63 @@ class UpstreamMCTSRunner:
         )
         if self.resume and (self.output / "search_log.jsonl").exists():
             engine.resume_from_log(str(self.output / "search_log.jsonl"))
-        best = engine.search()
+        stop_path = self.output / "search-stop.json"
+        prior_stop = read_json(stop_path) if stop_path.is_file() else None
+        search_stop = prior_stop
+        if self.resume and prior_stop is not None:
+            # A saved local-policy stop is terminal for this output directory;
+            # never spend hidden retry budget on resume.  Use the verified
+            # persisted evaluations and publish their historical best.
+            history = list(getattr(engine, "history", []) or [])
+            if not history:
+                raise BaselineError(
+                    Codes.BLOCKED_RESOURCE,
+                    "Saved AutoSelection search stop has no persisted evaluated candidate",
+                    stop=prior_stop,
+                )
+            best = max(history, key=lambda c: (getattr(c, "score", 0.0),
+                                               getattr(c.recipe, "recipe_name", "")))
+        else:
+            try:
+                best = engine.search()
+            except Exception as exc:
+                from .llm_budget import PolicyResponseError
+
+                if not isinstance(exc, PolicyResponseError):
+                    raise
+                history = list(getattr(engine, "history", []) or [])
+                search_stop = {
+                    "schema": "autoselection-search-stop-v1",
+                    "reason": "local_policy_failure",
+                    "stage": "upstream_search",
+                    "code": getattr(exc, "code", type(exc).__name__),
+                    "detail": str(exc)[:1000],
+                    "evaluated": int(getattr(engine, "completed_evaluations", 0)),
+                    "max_evaluations": self.max_evaluations,
+                    "history_entries": len(history),
+                    "best_recipe": (max(history, key=lambda c: getattr(c, "score", 0.0)).recipe.recipe_name
+                                    if history else None),
+                    "not_retried_automatically": True,
+                    "saved_unix": int(time.time()),
+                }
+                write_json(stop_path, search_stop)
+                write_json(self.output / "search-state.json", {
+                    "schema": "autoselection-upstream-state-v1",
+                    "max_evaluations": self.max_evaluations,
+                    "n_lhs_seeds": self.n_lhs_seeds,
+                    "stagnation_patience": self.stagnation_patience,
+                    "seed": self.seed,
+                    "evaluated": int(getattr(engine, "completed_evaluations", 0)),
+                    "history_entries": len(history),
+                    "search_stop": search_stop,
+                })
+                if not history:
+                    raise BaselineError(
+                        Codes.BLOCKED_RESOURCE,
+                        "AutoSelection local policy failed before any evaluated historical best existed",
+                        stop=search_stop,
+                    ) from exc
+                best = max(history, key=lambda c: getattr(c, "score", 0.0))
         self.executor.evaluation_closed = True
         # The evaluated artifact is the authority.  Never re-run the recipe: its
         # random operators may produce a different subset.
@@ -563,6 +630,9 @@ class UpstreamMCTSRunner:
             model = getattr(client, "model", None)
             if model:
                 agent_models[name] = model
+        tokenizer_hashes, template_hash = tokenization_identity_from_rows(self.records)
+        feature_manifest = self.executor.feature_manifest if isinstance(self.executor.feature_manifest, dict) else {}
+        features_identity = feature_manifest.get("features_id") if isinstance(feature_manifest.get("features_id"), str) else None
         identity = selection_identity(
             pool_sha256=self.pool_fingerprint,
             selected_ids=ids,
@@ -571,8 +641,8 @@ class UpstreamMCTSRunner:
             algorithm="upstream_mcts_search",
             scorer={"engine": "MCTSSearchLoop", "lhs": self.n_lhs_seeds, "k_exploration": self.k_exploration,
                     "agent_models": agent_models},
-            tokenizer_hashes=(),
-            template_hash=None,
+            tokenizer_hashes=tokenizer_hashes,
+            template_hash=template_hash,
             extra={
                 "recipe": best.recipe.recipe_name,
                 "recipe_identity": artifact["recipe_identity"],
@@ -582,30 +652,118 @@ class UpstreamMCTSRunner:
                 "evaluated_ids_sha256": artifact["ids_sha256"],
                 "materialization_selection_hash": artifact["selection_hash"],
                 "evaluation_index": getattr(best, "evaluation_index", None),
+                "max_evaluations": self.max_evaluations,
+                "n_lhs_seeds": self.n_lhs_seeds,
+                "stagnation_patience": self.stagnation_patience,
+                "seed": self.seed,
+                "features_identity": features_identity,
+                "features_sha256": features_identity or digest(feature_manifest),
             },
         )
+        synthetic = bool(getattr(best.eval_result, "extra", {}).get("synthetic", False)) if best.eval_result else False
         published = publish_selection_artifact(
             self.output / "selection",
             ids=ids,
             identity=identity,
             method="autoselection_k",
             metadata={"recipe": best.recipe.recipe_name,
-                      "synthetic": bool(getattr(best.eval_result, "extra", {}).get("synthetic", False)) if best.eval_result else False,
+                      "synthetic": synthetic,
+                      "search_stop": search_stop,
                       "materialization_id": artifact["materialization_id"],
                       "materialization_path": artifact["path"],
                       "materialization_sha256": artifact["file_sha256"],
                       "evaluated_ids_sha256": artifact["ids_sha256"]},
         )
+        commit = self.upstream_commit
+        if not commit:
+            try:
+                commit = read_json(upstream_lock.LOCK).get("commit")
+            except Exception:
+                commit = None
+        noted = list(getattr(engine, "history", []) or [])
+        log_path = self.output / "search_log.jsonl"
+        scores_hash = digest({
+            "search_hash": digest({
+                "best": artifact["selection_hash"],
+                "history": [[getattr(c.recipe, "recipe_name", None), getattr(c, "score", None),
+                             getattr(c, "evaluation_index", None)] for c in noted],
+            }),
+            "search_log_sha256": sha256_file(log_path) if log_path.is_file() else None,
+            "materialization_sha256": artifact["file_sha256"],
+        })
+        write_jsonl(self.output / "selected_ids.jsonl",
+                    [{"sample_id": sample_id} for sample_id in ids])
+        receipt = {
+            "schema": "baseline-selection-v1",
+            "method": "autoselection_k",
+            "status": "completed",
+            "profile": self.profile,
+            "domain": self.domain,
+            "model": self.model,
+            "seed": self.seed,
+            "quota": len(ids),
+            "pool_hash": self.pool_fingerprint,
+            "pool_rows": len(self.records),
+            "scores_hash": scores_hash,
+            "selection_mode": "static_searched",
+            "upstream_commit": commit,
+            "config_hash": self.config_hash,
+            "ids": ids,
+            "selected_unique_ids": len(ids),
+            "counts": {"candidate_unique_ids": len(self.records),
+                       "selected_unique_ids": len(ids)},
+            "costs": {"search_cost": float(getattr(engine, "cumulative_cost", 0.0) or 0.0),
+                      "basis": "search_engine_tracked_hours; candidate SFT/dev receipts and API ledger separate"},
+            "deviations": [
+                "autoselection.exact_k_terminal_cap",
+                "autoselection.materialization_order_preserved",
+                "autoselection.upstream_mcts_loop",
+            ] + (["autoselection.local_policy_stop_preserved_historical_best"]
+                 if search_stop else []),
+            "artifacts": {
+                "synthetic": synthetic,
+                "materialization": {
+                    "materialization_id": artifact["materialization_id"],
+                    "path": artifact["path"],
+                    "manifest_path": artifact["manifest_path"],
+                    "file_sha256": artifact["file_sha256"],
+                    "ids_sha256": artifact["ids_sha256"],
+                    "selection_hash": artifact["selection_hash"],
+                    "recipe_identity": artifact["recipe_identity"],
+                },
+                "search_log": str(log_path.resolve()) if log_path.is_file() else None,
+                "search_stop": str(stop_path.resolve()) if stop_path.is_file() else None,
+            },
+            "synthetic": synthetic,
+        }
+        receipt["receipt_hash"] = digest(receipt)
+        write_json(self.output / "selection_receipt.json", receipt)
+        write_json(self.output / "identity.json", identity)
+        write_json(self.output / "search-state.json", {
+            "schema": "autoselection-upstream-state-v1",
+            "max_evaluations": self.max_evaluations,
+            "n_lhs_seeds": self.n_lhs_seeds,
+            "stagnation_patience": self.stagnation_patience,
+            "seed": self.seed,
+            "evaluated": int(getattr(engine, "completed_evaluations", 0)),
+            "history_entries": len(getattr(engine, "history", []) or []),
+            "best_recipe": best.recipe.recipe_name,
+            "search_stop": search_stop,
+            "selection_identity_hash": identity["identity_hash"],
+            "receipt_hash": receipt["receipt_hash"],
+        })
         write_json(
             self.output / "search-summary.json",
             {
                 "schema": "autoselection-upstream-v1",
+                "status": "completed_with_search_stop" if search_stop else "completed",
                 "evaluated": engine.completed_evaluations,
                 "max_evaluations": engine.max_evaluations,
                 "best_recipe": best.recipe.recipe_name,
                 "score": best.score,
                 "utility": best.utility,
                 "history": len(engine.history),
+                "search_stop": search_stop,
                 "materialization": {
                     "id": artifact["materialization_id"],
                     "path": artifact["path"],
@@ -616,7 +774,9 @@ class UpstreamMCTSRunner:
                     "recipe_identity": artifact["recipe_identity"],
                 },
                 "selection": published,
+                "receipt": str((self.output / "selection_receipt.json").resolve()),
                 "reused_evaluated_artifact": True,
             },
         )
-        return {"best": best, "ids": ids, "identity": identity, "selection": published, "engine": engine}
+        return {"best": best, "ids": ids, "identity": identity, "selection": published,
+                "engine": engine, "search_stop": search_stop}

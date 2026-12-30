@@ -29,6 +29,25 @@ class ProblemTracker:
 
     def before(self, *, role, stage, tool, request):
         key = self.key(role=role, stage=stage, tool=tool, request=request)
+        problem = self.data["problems"].get(key)
+        if problem and isinstance(problem.get("result"), dict) and problem["result"].get("status") == "ok":
+            return {"status": "replayed", "result": problem["result"],
+                    "replayed": True, "problem_id": key}
+        if problem and problem.get("exhausted"):
+            return {"status": "exhausted", "reason": problem.get("reason"), "problem_id": key}
+        cursor = (request or {}).get("cursor")
+        if cursor and tool in ("skill_distribution_summary", "operator_catalog", "metric_coverage"):
+            base = {k: v for k, v in request.items() if k != "cursor"}
+            for prior in self.data["problems"].values():
+                result = prior.get("result") or {}
+                old = {k: v for k, v in (prior.get("request") or {}).items() if k != "cursor"}
+                if (prior.get("role") == role and prior.get("stage") == stage
+                        and prior.get("tool") == tool and old == base
+                        and isinstance(result, dict) and result.get("status") == "ok"
+                        and result.get("has_more") is True and result.get("next_cursor") == cursor):
+                    return {"status": "new", "problem_id": key,
+                            "continuation_of": self.key(role=role, stage=stage, tool=tool, request=base)}
+            return {"status": "exhausted", "reason": "unbound_pagination_cursor", "problem_id": key}
         stage_key = f"{role}:{stage}"
         stage_state = self.data["stages"].setdefault(stage_key, {"calls": 0})
         if stage_state["calls"] >= self.max_per_stage:

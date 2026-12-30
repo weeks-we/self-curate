@@ -121,7 +121,7 @@ class TorchCausalLMScorer:
         prompt_ids = tokenizer(prompt, add_special_tokens=False)["input_ids"] if conditioned else []
         response_ids = tokenizer(response, add_special_tokens=False)["input_ids"]
         if not response_ids:
-            raise BaselineError(Codes.INVALID_SCORE, "Empty response span")
+            raise BaselineError(Codes.INVALID_SCORE, "Empty response span", reason="empty_answer")
         ids = list(prompt_ids) + list(response_ids)
         labels = [-100] * len(prompt_ids) + list(response_ids)
         truncated = False
@@ -133,12 +133,13 @@ class TorchCausalLMScorer:
                     tokens=len(ids),
                     max_length=limit,
                     conditioned=conditioned,
+                    reason="over_proxy_window",
                 )
             # Upstream tokenizer(truncation=True) drops the tail of the answer.
             ids, labels = ids[:limit], labels[:limit]
             truncated = True
         if not any(label != -100 for label in labels[1:]):
-            raise BaselineError(Codes.INVALID_SCORE, "No supervised token after causal shift")
+            raise BaselineError(Codes.INVALID_SCORE, "No supervised token after causal shift", reason="empty_target_span")
         input_ids = torch.tensor([ids], dtype=torch.long, device=self.device)
         label_tensor = torch.tensor([labels], dtype=torch.long, device=self.device)
         with torch.no_grad():
@@ -153,7 +154,13 @@ class TorchCausalLMScorer:
             total = float(-(gathered[mask]).sum().item())
             count = int(mask.sum().item())
         if not math.isfinite(total) or count < 1:
-            raise BaselineError(Codes.INVALID_SCORE, "Non-finite proxy NLL", total=total, tokens=count)
+            raise BaselineError(
+                Codes.INVALID_SCORE,
+                "Non-finite proxy NLL",
+                total=total,
+                tokens=count,
+                reason="non_finite" if not math.isfinite(total) else "empty_target_span",
+            )
         return {"sum_nll": total, "tokens": count, "truncated": truncated}
 
 

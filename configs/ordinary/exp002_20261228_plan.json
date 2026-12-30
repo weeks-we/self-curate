@@ -1,0 +1,79 @@
+{
+  "schema": "exp002-execution-intent-v1",
+  "models": [
+    "qwen3_4b",
+    "llama8b",
+    "mistral7b"
+  ],
+  "learning_rate": 5e-06,
+  "domains": {
+    "coding": {
+      "source": "nvidia/OpenCodeInstruct",
+      "selection_fraction": 0.1,
+      "epochs": 1
+    },
+    "math": {
+      "source": "project-numina/NuminaMath-1.5",
+      "selection_fraction": 0.1,
+      "epochs": 2
+    },
+    "if": {
+      "source": "kkk-an/UltraIF-sft-175k",
+      "selection_fraction": 0.1,
+      "epochs": 1
+    }
+  },
+  "order": [
+    "baselines",
+    "module_ablations",
+    "full_framework_3x3",
+    "dynamic_value_followup"
+  ],
+  "reuse_completed": [
+    "random",
+    "full"
+  ],
+  "deferred": [
+    "claude_code_fixed_pool"
+  ],
+  "ablation_scope": null,
+  "dynamic_value_design": null,
+  "asset_policy": "bind executing-site EXP001 receipts; no resampling; inherit each model's effective recipe",
+  "note": "Intent manifest, not a directly executable legacy exp002_formal config. Site Codex must materialize native method plans from verified assets. Unknown ablation scope does not block baselines.",
+  "autoselection_controller": {
+    "provider": "opencode_go",
+    "base_url": "https://opencode.ai/inference/go/openai/v1",
+    "model": "deepseek-v4.1-flash",
+    "key_env": "OPENAI_API_KEY",
+    "thinking": "disabled",
+    "session": "stable per budget ledger",
+    "budget": "retain formal controller hard limits and cost ledger"
+  },
+  "sae_assets": {
+    "qwen3_4b": {
+      "repo": "gzxiong/sae-qwen3-4b",
+      "url": "https://huggingface.co/gzxiong/sae-qwen3-4b",
+      "historical_layer": 22,
+      "revision": null,
+      "status": "source located; site must verify files, layer, hook, model identity and checksums"
+    },
+    "llama8b": {
+      "repo": "Goodfire/Llama-3.1-8B-Instruct-SAE-l19",
+      "url": "https://huggingface.co/Goodfire/Llama-3.1-8B-Instruct-SAE-l19",
+      "layer": 19,
+      "alternative": "andyrdt/saes-llama-3.1-8b-instruct",
+      "revision": null,
+      "status": "candidate matched model family; site acceptance pending"
+    },
+    "mistral7b": {
+      "repo": "lmxxf/mistral-7b-v03-sae-layer22",
+      "url": "https://huggingface.co/lmxxf/mistral-7b-v03-sae-layer22",
+      "layer": 22,
+      "hook": "blocks.22.hook_resid_post",
+      "d_in": 4096,
+      "d_sae": 16384,
+      "revision": null,
+      "status": "candidate cfg declares Mistral-7B-Instruct-v0.3; site acceptance pending"
+    }
+  }
+}

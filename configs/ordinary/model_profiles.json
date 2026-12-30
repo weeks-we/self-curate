@@ -1,0 +1,147 @@
+{
+  "schema": "ordinary-model-profiles-v1",
+  "profiles": {
+    "qwen3_4b": {
+      "key": "qwen3_4b",
+      "hf": "Qwen/Qwen3-4B",
+      "revision": "1cfa9a7208912126459214e8b04321603b3df60c",
+      "family": "qwen3",
+      "thinking": false,
+      "tool_parser": "hermes",
+      "config_model_type": "qwen3",
+      "request_chat_template_kwargs": {
+        "enable_thinking": false
+      },
+      "renderer_chat_template_kwargs": {
+        "enable_thinking": false
+      },
+      "template_required_markers": [
+        "enable_thinking",
+        "tools"
+      ],
+      "template_required_any": [
+        [
+          "<tool_call>",
+          "tool_call",
+          "tool_calls"
+        ]
+      ],
+      "template_forbidden_markers": [],
+      "require_thinking_toggle_render": true,
+      "native_assistant_trim": false,
+      "serving": {
+        "backend": "vllm",
+        "host": "127.0.0.1",
+        "dtype": "bfloat16",
+        "tensor_parallel_size": 1,
+        "max_model_len": 32768,
+        "max_num_seqs": 1,
+        "max_num_batched_tokens": 2048,
+        "gpu_memory_utilization": 0.75,
+        "enable_chunked_prefill": true,
+        "enable_tool_calling": true,
+        "max_lora_rank": 16,
+        "context_output_reserve": 2048,
+        "context_margin": 64,
+        "required_free_gpu_gb": 20.0
+      },
+      "stop_token_strings": [
+        "<|im_end|>"
+      ]
+    },
+    "llama8b": {
+      "key": "llama8b",
+      "hf": "meta-llama/Llama-3.1-8B-Instruct",
+      "revision": "0e9e39f249a16976918f6564b8830bc894c89659",
+      "family": "llama3",
+      "thinking": false,
+      "tool_parser": "llama3_json",
+      "config_model_type": "llama",
+      "request_chat_template_kwargs": {},
+      "renderer_chat_template_kwargs": {},
+      "template_required_markers": [
+        "tools"
+      ],
+      "template_required_any": [
+        [
+          "<|eot_id|>",
+          "eot_id",
+          "<|python_tag|>",
+          "tool_call",
+          "tool_calls"
+        ]
+      ],
+      "template_forbidden_markers": [
+        "enable_thinking"
+      ],
+      "require_thinking_toggle_render": false,
+      "native_assistant_trim": false,
+      "serving": {
+        "backend": "vllm",
+        "host": "127.0.0.1",
+        "dtype": "bfloat16",
+        "tensor_parallel_size": 1,
+        "max_model_len": 32768,
+        "max_num_seqs": 1,
+        "max_num_batched_tokens": 2048,
+        "gpu_memory_utilization": 0.9,
+        "enable_chunked_prefill": true,
+        "enable_tool_calling": true,
+        "max_lora_rank": 16,
+        "context_output_reserve": 2048,
+        "context_margin": 64,
+        "required_free_gpu_gb": 20.0
+      },
+      "stop_token_strings": [
+        "<|eot_id|>"
+      ]
+    },
+    "mistral7b": {
+      "key": "mistral7b",
+      "hf": "mistralai/Mistral-7B-Instruct-v0.3",
+      "revision": "c170c708c41dac9275d15a8fff4eca08d52bab71",
+      "family": "mistral",
+      "thinking": false,
+      "tool_parser": "mistral",
+      "config_model_type": "mistral",
+      "request_chat_template_kwargs": {},
+      "renderer_chat_template_kwargs": {},
+      "template_required_markers": [
+        "[INST]",
+        "trim"
+      ],
+      "template_required_any": [
+        [
+          "[AVAILABLE_TOOLS]",
+          "tools",
+          "tool_call",
+          "tool_calls"
+        ]
+      ],
+      "template_forbidden_markers": [
+        "enable_thinking"
+      ],
+      "require_thinking_toggle_render": false,
+      "native_assistant_trim": true,
+      "serving": {
+        "backend": "vllm",
+        "host": "127.0.0.1",
+        "dtype": "bfloat16",
+        "tensor_parallel_size": 1,
+        "max_model_len": 32768,
+        "max_num_seqs": 1,
+        "max_num_batched_tokens": 2048,
+        "gpu_memory_utilization": 0.9,
+        "enable_chunked_prefill": true,
+        "enable_tool_calling": true,
+        "max_lora_rank": 16,
+        "context_output_reserve": 2048,
+        "context_margin": 64,
+        "required_free_gpu_gb": 20.0
+      },
+      "stop_token_strings": [
+        "</s>"
+      ]
+    }
+  }
+}

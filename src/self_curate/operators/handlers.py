@@ -435,6 +435,27 @@ def mix_allocate(node, inputs, ctx, seed):
             owners[data_id] = name
             branch.append(data_id)
         branches[name] = branch
+    if ctx.budget.algorithm == "quota-token-fair-v1":
+        # Interleave ordered branch queues before BudgetPack caps the count.
+        from fractions import Fraction
+        shares = p["branch_token_shares"]
+        queues = {k: deque(v) for k, v in branches.items()}
+        used = dict.fromkeys(node.inputs, 0)
+        order = []
+        heap = [(Fraction(0), i, k) for i, k in enumerate(node.inputs) if queues[k]]
+        heapq.heapify(heap)
+        weights = {k: Fraction(str(v)) for k, v in shares.items()}
+        while heap:
+            _, index, key = heapq.heappop(heap)
+            item = queues[key].popleft()
+            order.append(item)
+            used[key] += ctx.view.record(item).stats.supervised_tokens
+            if queues[key]:
+                heapq.heappush(heap, (used[key] / weights[key], index, key))
+        return OperatorResult(Candidates(tuple(order), tuple((i, owners[i]) for i in order),
+                                         tuple(sorted(shares.items()))), (),
+                              {"overlaps": overlap, "priority": list(priority),
+                               "allocation": ctx.budget.algorithm})
     selected, selected_owners, deficits, branch_stats = [], {}, [], []
     for name in node.inputs:
         target, lower, upper = ctx.budget.branch_window(p["branch_token_shares"][name])

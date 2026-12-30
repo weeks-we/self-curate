@@ -81,10 +81,13 @@ def canonical_records(pool: PoolView, verifiers: VerifierRegistry):
             "problem_group_id": group_id,
             "domain": example.domain,
             "split": "train_pool",
-            "messages": [
-                {"role": "user", "content": example.prompt},
-                {"role": "assistant", "content": example.answer},
-            ],
+            "messages": (
+                [{"role": role, "content": content}
+                 for role, content in example.messages]
+                if example.messages else
+                [{"role": "user", "content": example.prompt},
+                 {"role": "assistant", "content": example.answer}]
+            ),
             "source": example.source,
             "metadata": {
                 **example.metadata,

@@ -1,0 +1,92 @@
+{
+  "schema": "exp002-user-protocol-decisions-v2",
+  "date": "2026-12-30",
+  "status": "user_confirmed_design_not_an_execution_receipt",
+  "formal_training": {
+    "framework_epoch_policy": "dataset_epochs",
+    "epochs": {
+      "coding": 1,
+      "math": 2,
+      "if": 1
+    },
+    "learning_rate": 5e-06,
+    "global_batch_size": 32,
+    "total_selection_fraction": 0.1,
+    "historical_lora_smoke": "unchanged"
+  },
+  "ablation": {
+    "model": "qwen3_4b",
+    "dataset": "coding_opencodeinstruct",
+    "variants": [
+      "v0",
+      "v1",
+      "v3_no_trace",
+      "v3"
+    ],
+    "config": "configs/ordinary/exp002_ablation_qwen3_4b_coding_20261230_v2.json"
+  },
+  "full_framework": {
+    "models": [
+      "qwen3_4b",
+      "llama8b",
+      "mistral7b"
+    ],
+    "datasets": [
+      "coding_opencodeinstruct",
+      "math_numinamath15",
+      "if_ultraif"
+    ],
+    "variant": "v3",
+    "config": "configs/ordinary/exp002_framework_three_models_20261230_v2.json"
+  },
+  "uds": {
+    "requested_selection_rate": 0.1,
+    "online": true,
+    "suggested_candidate_batch": 10,
+    "suggested_selected_per_microbatch": 1,
+    "static_exact_k": false,
+    "budget_controller": "DS must implement per-epoch global selected exposure cap floor(N*0.10), DDP tails and restore counters before formal activation",
+    "unique_ids_across_epochs": "measure separately; two online epochs need not select the same IDs",
+    "status": "ratio_supported_global_exact_budget_pending"
+  },
+  "dynamic_value": {
+    "model": "qwen3_4b",
+    "dataset": "coding_opencodeinstruct",
+    "checkpoint_pair": [
+      "M2",
+      "M3"
+    ],
+    "checkpoint_source": "same formal full-parameter framework run, actual round-end accepted refs, not lab LoRA",
+    "selection_signal": "delta_nll = assistant_token_mean_NLL(M3) - assistant_token_mean_NLL(M2)",
+    "pool": "same frozen eligible TRAIN pool; heldout/final_test/family excluded; common unseen-exposure policy recorded",
+    "fraction_per_group": 0.05,
+    "K": "floor(N*0.05)",
+    "groups": {
+      "nll_down": "K most negative deltas; require K negative rows",
+      "nll_up": "K most positive deltas; require K positive rows",
+      "stable": "K smallest absolute deltas outside up/down; record actual range",
+      "random": "seed42 uniform K; overlap with other groups allowed and reported"
+    },
+    "training_parents": [
+      "M2",
+      "M3"
+    ],
+    "independent_training_branches": 8,
+    "epochs": 1,
+    "learning_rate": 5e-06,
+    "optimizer": "fresh same optimizer/scheduler per branch; no chaining",
+    "same_subsets_for_both_parents": true,
+    "evaluation": "reuse parent results; compare held-out coding benchmarks and improvement relative to each parent",
+    "retention": "preserve both parents and all results",
+    "identical_parent_refs": "block as degenerate",
+    "status": "user_confirmed_design_site_assets_and_pipeline_pending"
+  },
+  "nice_returned_package": {
+    "path": "D:\\Downloads\\experiment-data-model-extension-runtime5-handoff random full exp",
+    "metric_rows": 435,
+    "training_complete_receipts": 85,
+    "nice_metric_rows": 0,
+    "nice_training_receipts": 0,
+    "interpretation": "No NICE result found in this package; does not establish whether NICE ran elsewhere."
+  }
+}

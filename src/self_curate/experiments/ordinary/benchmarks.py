@@ -19,6 +19,18 @@ def decode(value):
     return value
 
 
+def multi_if_constraints(row, turn):
+    """Decode both the CSV list and each JSON-encoded kwargs object."""
+    ids = decode(row.get(f'turn_{turn}_instruction_id_list'))
+    raw = decode(row.get(f'turn_{turn}_kwargs'))
+    if not isinstance(ids, list) or not isinstance(raw, list) or len(ids) != len(raw):
+        raise ValueError("Multi-IF constraint lists missing or misaligned")
+    kwargs = [decode(item) for item in raw]
+    if any(not isinstance(v, str) for v in ids) or any(not isinstance(v, dict) for v in kwargs):
+        raise ValueError("Invalid Multi-IF constraint types")
+    return ids, kwargs
+
+
 def missing_turn_fields(row):
     # Official three-turn metric needs every prompt, constraint ID and kwargs cell.
     missing=[]
@@ -35,12 +47,11 @@ def missing_turn_fields(row):
                 if not isinstance(value,dict) or value.get('role')!='user' or not isinstance(value.get('content'),str) or not value['content'].strip():
                     missing.append(key+':invalid_user_prompt')
             elif not isinstance(value,list):missing.append(key+':not_list')
-        try:
-            ids=decode(row.get(f'turn_{turn}_instruction_id_list'))
-            kwargs=decode(row.get(f'turn_{turn}_kwargs'))
-            if isinstance(ids,list) and isinstance(kwargs,list) and (len(ids)!=len(kwargs) or any(not isinstance(v,str) for v in ids) or any(not isinstance(v,dict) for v in kwargs)):
+        if not any(reason.startswith(f'turn_{turn}_') for reason in missing):
+            try:
+                multi_if_constraints(row, turn)
+            except (ValueError, TypeError):
                 missing.append(f'turn_{turn}:invalid_constraints')
-        except (ValueError,TypeError):pass
     return missing
 
 
@@ -174,11 +185,19 @@ def prepare_benchmarks(lock, bindings, output):
                     continue
             value=row if key=='ifscale' else task(key,row,source_revision=spec.get('revision'),row_index=index)
             if value is not None:
+                if key=='multi_if' and spec.get('identity_policy')=='revision_row_record_v1':
+                    value['id']='multi_if:'+digest({'revision':spec['revision'],
+                                                    'row_index':index,'record':row})
+                    value['source_row_index']=index
                 if key in ('humaneval_plus','mbpp_plus'):
                     value = {**value,
                              "raw": evalplus_raw_reference(key, asset, index, row),
                              "raw_encoding": "evalplus-raw-ref-v1"}
                 values.append(value)
+        if key=='multi_if' and not values:
+            raise ValueError(f'Multi-IF empty: source={source_count}, English={english_count}, '
+                             f'excluded={len(excluded)}, columns={list(row) if source_count else []}, '
+                             f'first_missing={excluded[0]["missing_fields"] if excluded else []}')
         if not values or len({v['id'] for v in values})!=len(values):
             raise ValueError('Empty/duplicate benchmark IDs: '+key)
         expected=spec.get('expected_count')

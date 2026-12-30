@@ -85,7 +85,7 @@ class LoRASettings:
             "gradient_accumulation_steps", "global_batch_size", "max_length",
             "max_len", "context_tokens", "agent_context_tokens",
             "agent_context_tokens_max", "rounds", "inner_attempts_per_round",
-            "round_budgets", "learning_rate", "epochs", "seed", "engineering_only",
+            "round_budgets", "pool_fraction", "learning_rate", "epochs", "seed", "engineering_only",
         }
         unknown = sorted(set(value) - algorithm - orchestration)
         if unknown:
@@ -171,6 +171,7 @@ class PeftModelStore:
             == initial_model.adapter_hash,
             "Initial adapter bytes changed",
         )
+        self._registered = {}
         require(
             read_json(self.initial_adapter / "self-curate-lora.json")["config_hash"]
             == settings.config_hash,
@@ -240,22 +241,87 @@ class PeftModelStore:
             p.requires_grad_(False)
         return model
 
-    def _load(self, reference, path):
-        from peft import PeftModel
+    def register_reference(self, value):
+        """Register a verified trainer output path keyed by its identities."""
+        if not isinstance(value, dict) or not value.get("adapter"):
+            return
+        path = Path(value["adapter"]).resolve()
+        if not path.is_dir():
+            raise ValueError("Registered adapter path is missing")
+        fingerprint = checkpoint_fingerprint(path)[0]
+        keys = {str(value[key]) for key in
+                ("identity", "adapter_hash", "model_hash") if value.get(key)}
+        nested = value.get("model_ref")
+        if isinstance(nested, dict):
+            keys.update(str(nested[key]) for key in
+                        ("identity", "adapter_hash", "model_hash") if nested.get(key))
+        for key in keys:
+            self._registered[key] = {"path": path, "fingerprint": fingerprint}
 
-        require(
-            checkpoint_fingerprint(path)[0] == reference.adapter_hash,
-            "Adapter bytes changed",
-        )
-        metadata = read_json(path / "self-curate-lora.json")
-        self._verify_adapter_config(path)
-        require(
-            metadata["config_hash"] == self.settings.config_hash,
-            "Saved adapter hyperparameters changed",
-        )
+    def load_reference(self, reference):
+        """Load the initial adapter or a registered, trainer-verified adapter."""
+        if reference == self.model_ref:
+            return self.load_branch(reference)
+        record = (self._registered.get(str(reference.model_hash)) or
+                  self._registered.get(str(reference.adapter_hash)))
+        if not record:
+            raise ValueError("No verified local adapter path for model reference")
+        return self._load(reference, record["path"],
+                          expected_fingerprint=record["fingerprint"])
+
+    def _load(self, reference, path, *, expected_fingerprint=None):
+        actual_fingerprint = checkpoint_fingerprint(path)[0]
+        require(actual_fingerprint == reference.adapter_hash,
+                'Adapter bytes differ from the requested pinned ModelRef')
+        if expected_fingerprint is not None:
+            require(actual_fingerprint == expected_fingerprint,
+                    "Registered adapter bytes changed")
+        else:
+            require(actual_fingerprint == reference.adapter_hash,
+                    "Adapter bytes changed")
+        self._verify_reference_metadata(reference,path,
+                                        registered=expected_fingerprint is not None)
+        from peft import PeftModel
         model = PeftModel.from_pretrained(
             self._base(), str(path), is_trainable=True, local_files_only=True
         )
+        return self._configure_loaded_reference(model, reference)
+
+    def _verify_reference_metadata(self, reference, path, *, registered=False):
+        """Read native Trainer publications without adding files to checkpoints."""
+        path=Path(path)
+        self._verify_adapter_config(path)
+        metadata_path=path/'self-curate-lora.json'
+        if metadata_path.is_file():
+            metadata=read_json(metadata_path)
+            require(metadata['config_hash']==self.settings.config_hash,
+                    'Saved adapter hyperparameters changed')
+            return
+        require(registered,'Native adapter needs an explicitly verified registered reference')
+        job=read_json(path.parent/'job.json');complete=read_json(path.parent/'complete.json')
+        require(job.get('execution')=='server' and job.get('approved') is True,
+                'Native adapter was not published by an approved server job')
+        require(complete.get('job_hash')==digest(job),
+                'Native adapter completion differs from frozen training job')
+        require(job.get('training',{}).get('parameterization')=='lora',
+                'Native adapter was not trained by a LoRA job')
+        require(Path(job['model_path']).resolve()==self.base_path.resolve(),
+                'Native adapter base path differs from configured model store')
+        require(file_sha256(Path(job['data']))==job['data_sha256'],
+                'Native adapter training input changed')
+        parent=model_ref(job['parent_model_ref'])
+        wanted=dict(parent.to_dict(),adapter_hash=reference.adapter_hash)
+        require(model_ref(wanted)==reference,
+                'Native adapter ModelRef differs from its frozen training parent')
+        cost=read_json(path/'training-cost.json')
+        matches=[row for row in complete.get('epoch_checkpoints',[])
+                 if Path(row.get('path','')).resolve()==path.resolve()]
+        require(len(matches)==1 and matches[0].get('global_step')==cost.get('global_step'),
+                'Native adapter is not a published checkpoint in this completed training')
+        from self_curate.experiments.ordinary.training_consumption import validate_training_consumption
+        validate_training_consumption(complete,expected_order=complete.get('training_order'))
+
+    def _configure_loaded_reference(self, model, reference):
         names = [n for n, p in model.named_parameters() if p.requires_grad]
         require(
             names

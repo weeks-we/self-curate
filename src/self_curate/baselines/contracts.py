@@ -198,6 +198,8 @@ class SelectionReceipt:
     costs: dict = field(default_factory=dict)
     deviations: tuple[str, ...] = ()
     artifacts: dict = field(default_factory=dict)
+    synthetic: bool | None = None
+    selection_binding: dict | None = None
     schema: str = RECEIPT_SCHEMA
 
     def to_dict(self):
@@ -224,6 +226,10 @@ class SelectionReceipt:
             "deviations": list(self.deviations),
             "artifacts": self.artifacts,
         }
+        if self.synthetic is not None:
+            body["synthetic"] = self.synthetic
+        if self.selection_binding is not None:
+            body["selection_binding"] = self.selection_binding
         body["receipt_hash"] = digest(body)
         return body
 

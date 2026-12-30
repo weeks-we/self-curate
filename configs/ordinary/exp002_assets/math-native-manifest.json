@@ -1,0 +1,36 @@
+{
+  "schema": "exp002-math-native-map-v1",
+  "source_file_sha256": "160064734c88fa93b7c340a352c4f124a9fa7f67bd14158a416fbb6d3e3ba0b1",
+  "mapping_file": "math-native-labels-v1.jsonl.gz",
+  "mapping_sha256": "d15cd48cdb728832fd79ea1cc118b6ca0dd036dfa7faf26277477fa79ad50ae5",
+  "bytes": 3782442,
+  "rows": 43125,
+  "skill_counts": {
+    "geometry": 8358,
+    "combinatorics": 3394,
+    "algebra": 23716,
+    "number_theory": 4223,
+    "logic": 1622,
+    "calculus": 1290
+  },
+  "source": {
+    "repo": "project-numina/NuminaMath-1.5",
+    "revision": "1b05109f9e5c1ad06c0663519502416c30b300f8",
+    "split": "train"
+  },
+  "label_version": "native-map-v1",
+  "join": [
+    "id",
+    "content_hash",
+    "source"
+  ],
+  "token_lengths_removed": true,
+  "note": "Labels only; not the experiment denominator. Apply to exact EXP001 admitted Math pool after content/source verification.",
+  "nonempty_labels": 42603,
+  "empty_or_missing_labels": 522,
+  "multi_label_rows": 0,
+  "label_status_counts": {
+    "native": 42603,
+    "missing": 522
+  }
+}

@@ -1,0 +1,223 @@
+{
+  "schema": "ordinary-api-service-policy-v1",
+  "status": "go_controller_selected_real_capability_verified",
+  "updated": "2026-12-30",
+  "separation": {
+    "algorithm_config": "Method algorithm/operator space stays in baseline method configs; provider endpoint/model/credentials live here.",
+    "budget_ledger": "Per-run ApiBudget ledger remains the only call/usage/cost gate; switching provider never changes ledger semantics and never auto-falls back.",
+    "credentials": "Environment names only; secret values are never stored in configs, logs or evidence."
+  },
+  "required_usage_confirmation": [
+    "confirm the exact purpose/environment is permitted by the provider terms",
+    "confirm whether batch annotation/automated agent labeling is allowed",
+    "confirm whether using model outputs for training or distillation is allowed",
+    "confirm the execution site, key owner, spending cap and human contact",
+    "record explicit user approval in an execution-site receipt before any paid call"
+  ],
+  "profiles": {
+    "opencode_go": {
+      "provider": "opencode_go",
+      "status": "user_selected_controller_real_inference_verified_20261230",
+      "approved_for_use": true,
+      "base_url": "https://opencode.ai/inference/go/openai/v1",
+      "model_id": "deepseek-v4.1-flash",
+      "exact_model_no_alias": true,
+      "key_env_candidates": [
+        "OPENCODE_API_KEY",
+        "OPENAI_API_KEY"
+      ],
+      "thinking": "disabled",
+      "headers": {
+        "x-opencode-session": "stable_per_run_ledger",
+        "User-Agent": "self-curate-baseline-short/1.0"
+      },
+      "terms_review": {
+        "status": "controller_only_user_selected_not_batch_labeling_or_distillation",
+        "customer_support_notes": [
+          "HTTP 429 is a request-rate limit shared by workspace and model.",
+          "Go is designed for coding agents; scripted batch annotation is not its intended use.",
+          "Using model outputs for training or distillation has separate prohibition/terms language."
+        ],
+        "provider_terms_url": "https://opencode.ai/terms",
+        "do_not_treat_as_formal_service": false
+      },
+      "usage_confirmation": {
+        "status": "confirmed",
+        "allowed_purposes": [
+          "autoselection_controller"
+        ],
+        "batch_annotation_confirmed": false,
+        "training_or_distillation_confirmed": false,
+        "execution_site": "exp002_h200_cluster",
+        "key_owner": "user_provided_repository_credential",
+        "approved_by": "explicit_user_request_20261230",
+        "approval_receipt": "docs/HANDOFF_EXP002_H200_SERVER_ZH.md",
+        "purpose_scope": "autoselection_controller_only"
+      },
+      "execution_site_config": {
+        "key_env": [
+          "OPENCODE_API_KEY",
+          "OPENAI_API_KEY"
+        ],
+        "ledger_path_template": "<run-out>/api-ledger.jsonl",
+        "session_id_template": "self-curate-<sha256(resolved_ledger_path)[:24]>",
+        "budget_caps_required": [
+          "max_calls",
+          "max_input_tokens",
+          "max_output_tokens",
+          "max_cost_usd"
+        ],
+        "network_policy": "offline_by_default; explicit approved execution-site receipt required",
+        "cost_basis": "provider_billing_basis must be recorded; cash_charge_usd stays null until provider receipt proves it"
+      },
+      "historical_evidence": {
+        "inference_http": 200,
+        "finish_reason": "stop",
+        "reasoning_tokens": 0,
+        "capability_receipt": "configs/ordinary/exp002_assets/real-controller-capability.json",
+        "note": "Real minimal non-thinking Go response verified. No SAE/search/GPU completion claim. Prior batch-labeling use is not authorized by this controller-only profile."
+      },
+      "thinking_mode": "request_body_field",
+      "thinking_request_field": "thinking",
+      "thinking_request_value": {
+        "type": "disabled"
+      }
+    },
+    "deepseek_official": {
+      "provider": "deepseek_official",
+      "status": "optional_profile_configured_not_approved_for_paid_use",
+      "approved_for_use": false,
+      "base_url": "https://api.deepseek.com/v1",
+      "model_id": "deepseek-flash",
+      "exact_model_no_alias": true,
+      "documented_model_variant": "V4.1-Flash-1214",
+      "documented_model_variant_source": "https://api-docs.deepseek.com/quick_start/pricing/",
+      "key_env_candidates": [
+        "DEEPSEEK_API_KEY"
+      ],
+      "thinking": "disabled",
+      "thinking_mode": "request_body_field",
+      "thinking_request_field": "thinking",
+      "thinking_request_value": {
+        "type": "disabled"
+      },
+      "thinking_default_without_override": "enabled",
+      "thinking_reference": "https://api-docs.deepseek.com/guides/thinking_mode/",
+      "pricing_source_url": "https://api-docs.deepseek.com/quick_start/pricing/",
+      "pricing_source_note": "Documented URL only; real token prices must be explicitly configured per run with a pricing source. No paid probe or price fetch was performed locally.",
+      "headers": {
+        "User-Agent": "self-curate-baseline-short/1.0"
+      },
+      "terms_review": {
+        "status": "not_approved_pending_user_confirmation",
+        "customer_support_notes": [
+          "Optional official DeepSeek profile is structural only; provider terms and account use are not confirmed by this repository.",
+          "2026-12-30 official docs: current recommended model is deepseek-flash (V4.1-Flash-1214); thinking defaults enabled and Chat Completions disables it with request-body thinking.type=disabled (OpenAI SDK extra_body). The client explicitly sends thinking={type:disabled} and does not rely on a model-name blacklist.",
+          "Response model, usage/reasoning tokens, cache hit/miss tokens and pricing source are recorded separately from the requested service model."
+        ],
+        "provider_terms_url": "https://api-docs.deepseek.com/",
+        "do_not_treat_as_formal_service": true
+      },
+      "usage_confirmation": {
+        "status": "pending",
+        "allowed_purposes": [],
+        "batch_annotation_confirmed": false,
+        "training_or_distillation_confirmed": false,
+        "execution_site": null,
+        "key_owner": null,
+        "approved_by": null,
+        "approval_receipt": null
+      },
+      "execution_site_config": {
+        "key_env": [
+          "DEEPSEEK_API_KEY"
+        ],
+        "ledger_path_template": "<run-out>/api-ledger.jsonl",
+        "session_id_template": "self-curate-<sha256(resolved_ledger_path)[:24]>",
+        "budget_caps_required": [
+          "max_calls",
+          "max_input_tokens",
+          "max_output_tokens",
+          "max_cost_usd"
+        ],
+        "network_policy": "offline_by_default; explicit approved execution-site receipt required",
+        "cost_basis": "configured token prices with explicit pricing_source; requested model, response_model, reasoning tokens and prompt_cache_hit_tokens/prompt_cache_miss_tokens recorded separately; cash_charge_usd stays null until provider billing receipt proves it"
+      },
+      "historical_evidence": {
+        "note": "Local loopback only: request must contain thinking.type=disabled; a 200 response alone is not evidence that thinking was off. No real DeepSeek API call, billing or provider capability claim is made."
+      }
+    },
+    "unconfigured_manual_provider": {
+      "provider": null,
+      "status": "manual_configuration_required",
+      "approved_for_use": false,
+      "note": "User must choose and confirm a provider/endpoint/model/use before any paid call; no automatic provider switch or fallback exists."
+    },
+    "opencode_models": {
+      "provider": "opencode_models",
+      "status": "user_requested_catalog_200_inference_402_payment_required",
+      "approved_for_use": false,
+      "base_url": "https://opencode.ai/inference/openai/v1",
+      "model_id": "deepseek-v4.1-flash",
+      "exact_model_no_alias": true,
+      "documented_model_variant": "DeepSeek V4.1 Flash 1214",
+      "documented_model_variant_source": "https://api-docs.deepseek.com/quick_start/pricing/",
+      "key_env_candidates": [
+        "OPENCODE_API_KEY"
+      ],
+      "thinking": "disabled",
+      "thinking_mode": "request_body_field",
+      "thinking_request_field": "thinking",
+      "thinking_request_value": {
+        "type": "disabled"
+      },
+      "thinking_default_without_override": "enabled",
+      "thinking_reference": "https://api-docs.deepseek.com/guides/thinking_mode/",
+      "pricing_source_url": "https://opencode.ai/docs/console/models/",
+      "pricing_source_note": "Documented URL only; real token prices must be explicitly configured per run with a pricing source. No paid probe or price fetch was performed locally.",
+      "headers": {
+        "User-Agent": "self-curate-baseline/1.0"
+      },
+      "terms_review": {
+        "status": "paid_models_controller_use_selected_by_user",
+        "provider_terms_url": "https://opencode.ai/docs/console/models/",
+        "do_not_treat_as_formal_service": true,
+        "note": "Only AutoSelection controller calls requested; do not assert batch labeling or distillation permission. User requested this provider; inference probe returned HTTP402. No provider fallback."
+      },
+      "usage_confirmation": {
+        "status": "confirmed",
+        "allowed_purposes": [
+          "autoselection_controller"
+        ],
+        "batch_annotation_confirmed": false,
+        "training_or_distillation_confirmed": false,
+        "execution_site": "exp002_h200_cluster",
+        "key_owner": "user_provided_private_environment",
+        "approved_by": "user_request_20261230",
+        "approval_receipt": "docs/HANDOFF_EXP002_H200_SERVER_ZH.md",
+        "purpose_scope": "autoselection_controller_only"
+      },
+      "execution_site_config": {
+        "key_env": [
+          "OPENCODE_API_KEY"
+        ],
+        "ledger_path_template": "<run-out>/api-ledger.jsonl",
+        "session_id_template": "self-curate-<sha256(resolved_ledger_path)[:24]>",
+        "budget_caps_required": [
+          "max_calls",
+          "max_input_tokens",
+          "max_output_tokens",
+          "max_cost_usd"
+        ],
+        "network_policy": "offline_by_default; explicit approved execution-site receipt required",
+        "cost_basis": "configured token prices with explicit pricing_source; requested model, response_model, reasoning tokens and prompt_cache_hit_tokens/prompt_cache_miss_tokens recorded separately; cash_charge_usd stays null until provider billing receipt proves it"
+      },
+      "historical_evidence": {
+        "catalog_http": 200,
+        "inference_http": 402,
+        "evidence": "runs/exp002-final-delivery30/api-capability.json",
+        "note": "Catalog authentication succeeds; successful inference and billing capability remain unverified. Do not retry paid probes until account billing changes."
+      }
+    }
+  }
+}

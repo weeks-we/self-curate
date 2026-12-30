@@ -11,6 +11,7 @@ import json
 
 from ..common import digest
 from ..errors import BaselineError, Codes
+from .llm_budget import PolicyResponseError
 from .recipe import Recipe
 
 SYSTEM = """You are the AutoSelection recipe controller. Return only JSON:
@@ -71,15 +72,18 @@ class ControllerProposer:
         else:
             text = raw
         if not isinstance(text, str):
-            raise BaselineError(Codes.INVALID_RECIPE, "Controller returned no text")
+            raise PolicyResponseError(Codes.INVALID_RECIPE, "Controller returned no text")
         try:
             payload = json.loads(text)
         except json.JSONDecodeError as exc:
-            raise BaselineError(Codes.INVALID_RECIPE, "Controller response is not JSON", text=text[:500]) from exc
-        recipe = Recipe.from_dict(payload)
+            raise PolicyResponseError(Codes.INVALID_RECIPE, "Controller response is not JSON", text=text[:500]) from exc
+        try:
+            recipe = Recipe.from_dict(payload)
+        except BaselineError as exc:
+            raise PolicyResponseError(Codes.INVALID_RECIPE, "Controller recipe is invalid: " + str(exc)) from exc
         unknown = sorted({step.operator for step in recipe.steps} - set(self.catalog))
         if unknown:
-            raise BaselineError(Codes.INVALID_RECIPE, "Controller used operators outside the catalog", operators=unknown)
+            raise PolicyResponseError(Codes.INVALID_RECIPE, "Controller used operators outside the catalog", operators=unknown)
         self.calls.append(
             {
                 "model_id": self.model_id,

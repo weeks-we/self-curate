@@ -24,6 +24,7 @@ SELECTION_IDENTITY_FIELDS = (
     "scorer",
     "tokenizer_hashes",
     "template_hash",
+    "extra",
 )
 
 
@@ -62,12 +63,84 @@ def selection_identity(
     return payload
 
 
+def tokenization_identity_from_rows(rows=None, manifest=None):
+    """Collect tokenizer/template hashes actually bound to a frozen pool.
+
+    ``pool.manifest`` historically did not copy the row-level
+    ``length_tokenization`` block, so ``pool.manifest.get("tokenizer_hashes")``
+    returned empty and every selection identity lost its tokenizer/template
+    binding.  Read all supported locations and fail closed on mixed templates.
+    """
+    tokenizers, templates = set(), set()
+
+    def add_tokenizer(value):
+        if isinstance(value, str) and value:
+            tokenizers.add(value)
+
+    def add_template(value):
+        if isinstance(value, str) and value:
+            templates.add(value)
+
+    def read_block(block):
+        if not isinstance(block, dict):
+            return
+        add_tokenizer(block.get("tokenizer_hash"))
+        for value in block.get("tokenizer_hashes") or ():
+            add_tokenizer(value)
+        add_template(block.get("template_hash"))
+        read_block(block.get("length_tokenization"))
+        read_block(block.get("tokenization"))
+
+    read_block(manifest or {})
+    for row in rows or ():
+        if isinstance(row, dict):
+            add_tokenizer(row.get("tokenizer_hash"))
+            read_block(row.get("length_tokenization"))
+            read_block(row.get("tokenization"))
+        else:
+            add_tokenizer(getattr(row, "tokenizer_hash", None))
+            read_block(getattr(row, "length_tokenization", None))
+    if len(templates) > 1:
+        raise BaselineError(
+            Codes.INVALID_POOL,
+            "Pool mixes multiple template hashes; selection identity cannot be bound safely",
+            template_hashes=sorted(templates),
+        )
+    return tuple(sorted(tokenizers)), (next(iter(templates)) if templates else None)
+
+
+def pool_tokenization_identity(pool):
+    rows = pool.examples() if hasattr(pool, "examples") else ()
+    return tokenization_identity_from_rows(rows, getattr(pool, "manifest", None))
+
+
+def verify_selection_identity_integrity(identity, *, context="selection identity"):
+    """Verify the identity hash from its own canonical body, not from a file pair."""
+    if not isinstance(identity, dict) or identity.get("schema") != "selection-identity-v1":
+        raise BaselineError(Codes.INTEGRITY, "Unsupported selection identity schema", context=context)
+    expected_hash = identity.get("identity_hash")
+    if not isinstance(expected_hash, str) or expected_hash != digest(
+            {k: v for k, v in identity.items() if k != "identity_hash"}):
+        raise BaselineError(Codes.INTEGRITY, "Selection identity hash changed", context=context)
+    return True
+
+
 def verify_selection_reuse(identity, expected):
     """Refuse reuse when any actual dependency differs."""
+    verify_selection_identity_integrity(identity, context="actual selection identity")
+    try:
+        verify_selection_identity_integrity(expected, context="expected selection identity")
+    except BaselineError as exc:
+        raise BaselineError(
+            Codes.BLOCKED_RESOURCE,
+            "Selection artifact is not reusable under the current dependencies",
+            mismatched=["expected_identity_integrity"],
+            detail=exc.to_dict(),
+        ) from exc
     problems = [field for field in SELECTION_IDENTITY_FIELDS if identity.get(field) != expected.get(field)]
-    if identity.get("identity_hash") is None or expected.get("identity_hash") is None:
-        problems.append("identity_hash")
-    elif identity["identity_hash"] != expected["identity_hash"]:
+    if set(identity) != set(expected):
+        problems.append("fields")
+    if identity["identity_hash"] != expected["identity_hash"]:
         problems.append("identity_hash")
     if problems:
         raise BaselineError(

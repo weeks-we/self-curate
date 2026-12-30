@@ -36,6 +36,8 @@ class Example:
     full_tokens: int | None
     tokenizer_hash: str | None = None
     length_tokenization: dict | None = None
+    messages: tuple = ()
+    row_sha256: str | None = None
 
     @property
     def problem_group_id(self) -> str:
@@ -88,15 +90,28 @@ class PoolView:
             messages = row.get("messages")
             if (
                 not isinstance(messages, list)
-                or len(messages) != 2
-                or tuple(m.get("role") for m in messages) != REQUIRED_MESSAGE_ROLES
+                or len(messages) < 2
+                or len(messages) % 2
+                or tuple(m.get("role") for m in messages[::2])
+                    != tuple("user" for _ in messages[::2])
+                or tuple(m.get("role") for m in messages[1::2])
+                    != tuple("assistant" for _ in messages[1::2])
             ):
                 raise BaselineError(
                     Codes.INVALID_POOL,
-                    "Expected one user/assistant pair; multiturn baselines are out of scope",
+                    "Expected alternating user/assistant messages ending with a final assistant answer",
                     sample_id=sample_id,
                 )
-            prompt, answer = messages[0].get("content"), messages[1].get("content")
+            normalized_messages = []
+            for message in messages:
+                content = message.get("content")
+                if not isinstance(content, str) or not content.strip():
+                    raise BaselineError(
+                        Codes.INVALID_POOL, "Empty message content", sample_id=sample_id,
+                        role=message.get("role"),
+                    )
+                normalized_messages.append((message["role"], content))
+            prompt, answer = messages[-2].get("content"), messages[-1].get("content")
             if not isinstance(prompt, str) or not isinstance(answer, str) or not prompt.strip() or not answer.strip():
                 raise BaselineError(Codes.INVALID_POOL, "Empty supervision", sample_id=sample_id)
             source = row.get("source") or {}
@@ -134,6 +149,8 @@ class PoolView:
                     full_tokens=_optional_int(row.get("length")),
                     tokenizer_hash=row.get("tokenizer_hash"),
                     length_tokenization=row.get("length_tokenization"),
+                    messages=tuple(normalized_messages),
+                    row_sha256=digest(row),
                 )
             )
         if not examples:

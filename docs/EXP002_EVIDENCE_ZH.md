@@ -97,7 +97,7 @@
 
 裁剪顺序：工具结果大小/分页 → 移除最旧可选历史 → 带原始 call_id 引用的任务摘要 → 仍超预算则 `ContractError` 阻断，不发送超长请求。历史 before 记录 `context_budget` 决策（limit、estimated、estimator、history_omitted、tool_tokens、policy_hash）。恢复时 `RoleRuntime.restore(..., token_counter=...)` 重新绑定计数器；预算会话缺少计数器会拒绝恢复。
 
-验收：`runs/check_tri_role_evidence.py` 覆盖无历史、历史裁剪、大工具定义阻断、恢复重绑；`runs/check_server_v3_harness.py` 覆盖真实 HTTP 请求预算。
+验收：`runs/check_tri_role_evidence.py` 覆盖无历史、历史裁剪、大工具定义阻断、恢复重绑；`runs/check_server_v3_harness.py` 覆盖当前 `skill_conditioned_v1` 正常 32K 角色上下文（输出预留 2048）的完整 HTTP 请求预算，并保留 8K/1024 负例验证超限在 HTTP 发送前阻断且无修复调用或训练（8K 拒绝只记作预期负例，不记作兼容通过）。
 
 ## 9. 服务器 V3：preflight 与 run
 
@@ -142,11 +142,16 @@ $env:NO_PROXY="127.0.0.1,localhost"
 python runs/check_server_v3_harness.py
 ```
 
-该检查实际经过 `build_bundle -> run_server_v3_bundle -> build_team -> SmolSharedRoleClient -> ToolCallingAgent`，由本地假 HTTP 服务返回脚本化 tool call/final answer；证明协议与调度，不证明真实模型调查质量。
+该检查实际经过 `build_bundle -> run_server_v3_bundle -> build_team -> SmolSharedRoleClient -> ToolCallingAgent`，由本地假 HTTP 服务返回脚本化 tool call/final answer；证明协议与调度，不证明真实模型调查质量。检查包含：
+
+- 正常组合：`protocol=skill_conditioned_v1`、`history_protocol=structured_round_v1`、`run_initial_dev=true`、`inner_mode=nice`、`nice_rollouts=1`、`context_tokens=32768`、`context_output_reserve=2048`；完整保留 Initial dev、round policy/initial program、Lexec/Leval、NICE、Lopt 修订、after-training review、acceptance、resume/interruption recovery。
+- 8K 负例：同样保留阶段与必要输入，但 `context_tokens=8192`、`context_output_reserve=1024`；预期在 HTTP 发送前以 `ContextBudgetExceeded` 阻断，且无重复修复调用或训练。该结果记录为 `compatible_pass=false`，不得当作兼容通过。
+
+结果摘要写入 `runs/server-v3-harness/check-summary.json`（最新运行日志 `runs/check_server_v3_harness_v2.log`）。
 
 ## 10. 本地验收日志
 
-- `runs/check_server_v3_harness.py` → 0，日志 `runs/server-v3-harness25.log`：preflight/run 分离、15 attempts、程序 hash 改变、round 2 flow `ranked`、Lexec/Leval 工具往返、手册身份、resume 不重复调用、脚本化中断后恢复、缺资产拒绝。
+- `runs/check_server_v3_harness.py` → 0（最新日志 `runs/check_server_v3_harness_v2.log`，摘要 `runs/server-v3-harness/check-summary.json`）：当前 `skill_conditioned_v1` 正常 32K 组合通过（Initial dev、15 attempts、3 rounds、`initial_program` 与每轮 policy、完整 Leval NICE validity/distribution/trace/evidence、after-training review、acceptance、resume 不重复调用、脚本化中断恢复、缺资产拒绝；所有 context 回执 `limit=32768/output_max=2048` 且 `passed=true`）；8K/1024 负例按预期在 HTTP 发送前阻断（`ContextBudgetExceeded`，2 个 blocked 事件、7 个实际 dispatch、无修复调用、无训练；`compatible_pass=false`，不是兼容通过）。
 - `runs/check_tri_role_evidence.py` → 0，日志 `runs/tri-role-evidence27.log`：flow/query/tamper、Lexec 短缺口、Leval 分母/翻转/截断/覆盖、NICE disclaimer、Lopt 引用/非法响应拒绝、工具隔离/预算、prompt/上下文预算、模型/工具 replay、恢复、server 缺资产。
 - `runs/check_prompts.py` → 0：prompt lock、单一合成、手册身份、Lopt 三任务。
 - `runs/check_exp002_v3_bundle_cpu.py` → 0，日志 `runs/v3-evidence19.log`：本地 V3 3×5、证据路径、程序修订、resume。

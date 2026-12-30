@@ -134,7 +134,15 @@ class SignalService:
 
     def score(self, records, *, specs=None):
         with self._lock:
-            return self._score(tuple(records), specs=specs)
+            if not getattr(self.backend, "reuse_frozen_batch", False):
+                return self._score(tuple(records), specs=specs)
+            try:
+                return self._score(tuple(records), specs=specs)
+            except BaseException:
+                self._tokens.clear()
+                raise
+            finally:
+                self.backend.release_frozen_batch()
 
     def _score(self, records, *, specs):
         from .io import publish_batch
@@ -217,8 +225,10 @@ class SignalService:
         )
         updated, outcomes, events = dict((r.data_id, r) for r in records), [], []
         used_tokens = []
+        from self_curate.experiments.ordinary.observability import progress as _progress
+        progress_task = _progress("信号刷新", len(records), unit="条")
         try:
-            for record in records:
+            for completed, record in enumerate(records, 1):
                 plan = plans[record.data_id]
                 direct = {}
                 for spec, binding, _, reason in plan:
@@ -419,6 +429,18 @@ class SignalService:
                         )
                         item = replace(item, signal=attached)
                     outcomes.append(item)
+                progress_task.advance()
+                if getattr(self.backend, "reuse_frozen_batch", False) and (
+                        completed == 1 or completed % 100 == 0 or completed == len(records)):
+                    print(f"[refresh] {completed}/{len(records)} records", flush=True)
+            if getattr(self.backend, "reuse_frozen_batch", False):
+                verified = self.backend.verify_frozen_batch()
+                if verified is not None:
+                    write_json(folder / "frozen-model-check.json", {
+                        "model_hash": self.model_ref.model_hash,
+                        "parameter_state_before": verified, "parameter_state_after": verified,
+                        "record_count": len(records)})
+                self.backend.release_frozen_batch()
             batch = ScoringBatch(
                 label,
                 self.model_ref,
@@ -438,8 +460,10 @@ class SignalService:
                 },
             )
             publish_batch(batch, folder)
+            progress_task.finish("completed")
             return batch
         except Exception as exc:
+            progress_task.finish("failed")
             ledger = CostLedger("signals-" + label, tuple(events), self.backend.backend)
             try:
                 partial = folder / "partial-records.jsonl"

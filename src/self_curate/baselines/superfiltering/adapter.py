@@ -88,8 +88,60 @@ class SuperfilteringSelector:
                 "IFD scorer must expose nll(prompt, response, conditioned=True/False)",
             )
 
+    def _cache_identity(self, ctx):
+        return {
+            "schema": "superfiltering-score-cache-v1",
+            "rule": "ifd",
+            "threshold": self.threshold,
+            "prompt_template": self.prompt_template,
+            "direct_span_policy": self.direct_span_policy,
+            "max_proxy_length": self.max_proxy_length,
+            "max_token_count_delta": self.max_token_count_delta,
+            "scorer": self.scorer_identity,
+            "pool_fingerprint": ctx.pool_fingerprint,
+            "model": ctx.model,
+            "domain": ctx.domain,
+        }
+
+    def _load_cached_part(self, cache_dir, identity, sample_id):
+        if cache_dir is None:
+            return None
+        from pathlib import Path
+        from ..common import read_json, digest, sha256_file
+        key = digest({"identity": identity, "sample_id": sample_id})
+        folder = Path(cache_dir) / key[:2] / key
+        p = folder / "part.json"
+        if not p.is_file():
+            return None
+        try:
+            body = read_json(p)
+            if body.get("schema") != "superfiltering-score-part-v1":
+                return None
+            if body.get("identity_key") != digest(identity) or body.get("sample_id") != sample_id:
+                return None
+            if body.get("part_hash") != digest({k: v for k, v in body.items() if k != "part_hash"}):
+                return None
+            return body["result"]
+        except Exception:
+            return None
+
+    def _write_cached_part(self, cache_dir, identity, sample_id, result):
+        if cache_dir is None:
+            return
+        from pathlib import Path
+        from ..common import write_json, digest
+        key = digest({"identity": identity, "sample_id": sample_id})
+        folder = Path(cache_dir) / key[:2] / key
+        folder.mkdir(parents=True, exist_ok=True)
+        body = {"schema": "superfiltering-score-part-v1", "identity_key": digest(identity),
+                "sample_id": sample_id, "result": result}
+        body["part_hash"] = digest(body)
+        write_json(folder / "part.json", body)
+
     def score(self, pool, ctx):
         self.prepare(ctx)
+        from pathlib import Path
+        from ..common import write_json, digest
         table = ScoreTable(
             self.method,
             provenance={
@@ -104,13 +156,18 @@ class SuperfilteringSelector:
         self._ifd_rows = []
         self._truncated = 0
         conditioned_tokens = 0
-        for sample_id in pool.ids:
-            example = pool.example(sample_id)
-            prompt_text, direct_text = self._prompt_text(example), self._direct_text(example)
+        cache_dir = getattr(self, "score_cache_dir", None)
+        identity = self._cache_identity(ctx)
+        reused = 0
+        computed = 0
+
+        def compute_one(example, sample_id):
+            direct_text = self._direct_text(example)
             if not direct_text.strip():
-                table.set(sample_id, None, valid=False, reason="empty_answer")
-                self._ifd_rows.append({"sample_id": sample_id, "eligible": False, "ifd": None})
-                continue
+                return {"ifd_row": {"sample_id": sample_id, "eligible": False, "ifd": None},
+                        "table": {"value": None, "valid": False, "reason": "empty_answer"},
+                        "conditioned_tokens": 0, "truncated_delta": 0}
+            prompt_text = self._prompt_text(example)
             try:
                 limit_c, limit_d = self._windows(example)
                 sc = self.scorer.nll(prompt_text, direct_text, conditioned=True, max_length=limit_c)
@@ -131,42 +188,67 @@ class SuperfilteringSelector:
                 sd["tokens"],
                 max_token_count_delta=self.max_token_count_delta,
             )
-            conditioned_tokens += result.conditioned_tokens
             eligible = is_eligible(result, self.threshold)
-            if sc.get("truncated") or sd.get("truncated"):
-                self._truncated += 1
+            truncated_delta = 1 if (sc.get("truncated") or sd.get("truncated")) else 0
             if result.valid:
-                table.set(
-                    sample_id,
-                    result.ifd,
-                    valid=eligible,
-                    reason=None if eligible else "above_ifd_threshold",
-                    provenance={
+                table_state = {
+                    "value": result.ifd, "valid": bool(eligible),
+                    "reason": None if eligible else "above_ifd_threshold",
+                    "provenance": {
                         "mean_nll_conditioned": result.mean_nll_conditioned,
                         "mean_nll_direct": result.mean_nll_direct,
                         "log_ifd": result.log_ifd,
                         "conditioned_tokens": result.conditioned_tokens,
                         "direct_tokens": result.direct_tokens,
                     },
-                )
-            else:
-                table.set(sample_id, None, valid=False, reason=result.reason)
-            self._ifd_rows.append(
-                {
-                    "sample_id": sample_id,
-                    "eligible": eligible,
-                    "ifd": result.ifd,
-                    "status": result.status,
-                    "reason": result.reason,
                 }
-            )
+            else:
+                table_state = {"value": None, "valid": False, "reason": result.reason}
+            ifd_row = {"sample_id": sample_id, "eligible": bool(eligible), "ifd": result.ifd,
+                       "status": result.status, "reason": result.reason}
+            return {"ifd_row": ifd_row, "table": table_state,
+                    "conditioned_tokens": result.conditioned_tokens,
+                    "truncated_delta": truncated_delta}
+
+        for sample_id in pool.ids:
+            example = pool.example(sample_id)
+            cached = self._load_cached_part(cache_dir, identity, sample_id)
+            if cached is not None:
+                part = cached
+                reused += 1
+            else:
+                part = compute_one(example, sample_id)
+                self._write_cached_part(cache_dir, identity, sample_id, part)
+                computed += 1
+            conditioned_tokens += int(part.get("conditioned_tokens") or 0)
+            self._truncated += int(part.get("truncated_delta") or 0)
+            table_state = part["table"]
+            if table_state.get("valid"):
+                table.set(sample_id, table_state.get("value"), valid=True,
+                          reason=table_state.get("reason"),
+                          provenance=table_state.get("provenance"))
+            else:
+                table.set(sample_id, table_state.get("value"), valid=False,
+                          reason=table_state.get("reason"))
+            self._ifd_rows.append(part["ifd_row"])
         # Keep the raw *IFD* values for ranking; invalid rows carry no score.
-        ranking = []
-        for row in self._ifd_rows:
-            if row["eligible"]:
-                ranking.append(row)
+        ranking = [row for row in self._ifd_rows if row["eligible"]]
         self._ranking = ranking
         self._conditioned_tokens = conditioned_tokens
+        self.last_cache_stats = {
+            "schema": "superfiltering-score-cache-stats-v1",
+            "identity_key": digest(identity),
+            "reused_parts": reused, "computed_parts": computed,
+            "total_parts": reused + computed,
+            "cache_dir": str(Path(cache_dir).resolve()) if cache_dir else None,
+        }
+        stats_path = getattr(self, "score_cache_stats_path", None)
+        if stats_path:
+            write_json(Path(stats_path), self.last_cache_stats)
+        table.provenance["conditioned_tokens"] = conditioned_tokens
+        table.provenance["truncated_rows"] = self._truncated
+        table.provenance["score_parts_reused"] = reused
+        table.provenance["score_parts_computed"] = computed
         return table
 
     def select(self, scores, pool, ctx):

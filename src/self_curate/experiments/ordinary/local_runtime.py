@@ -137,12 +137,20 @@ class LocalTinyBackend:
         if checkpoint.is_dir() and (checkpoint / "training-cost.json").is_file():
             saved = __import__("json").loads((checkpoint / "training-cost.json").read_text(encoding="utf-8"))
             if saved.get("job_hash") == job_hash:
+                consumption_path = checkpoint / "training-consumption.json"
+                if not consumption_path.is_file():
+                    raise ValueError(
+                        "Local resume checkpoint lacks independent training-consumption evidence")
+                consumption = __import__("json").loads(
+                    consumption_path.read_text(encoding="utf-8"))
                 model_dict = {
                     "identity": saved["model_identity"], "base_path": str(checkpoint.resolve()),
                     "loader": "local_tiny_state", "adapter": None, "synthetic": True,
                     "parameterization": "full",
                 }
-                return {**model_dict, "epoch_checkpoints": [{"epoch": 1, "global_step": self.steps,
+                return {**model_dict, "training_order": list(consumption.get("training_order") or ()),
+                        "training_consumption": consumption,
+                        "epoch_checkpoints": [{"epoch": 1, "global_step": self.steps,
                          "progress": 1.0, "model": model_dict}]}
             raise ValueError("Local resume output belongs to another training invocation")
         if resume and checkpoint.is_dir():
@@ -156,15 +164,23 @@ class LocalTinyBackend:
         model.load_state_dict(state, strict=True)
         model.train()
         rows = self._rows(job["data"])
+        order = [row.get("id") for row in rows]
+        if not rows or any(not isinstance(item, str) or not item for item in order):
+            raise ValueError("Local training rows lack explicit IDs")
+        if len(set(order)) != len(order):
+            raise ValueError("Local training rows contain duplicate IDs")
         encoded = [self._encode(row) for row in rows]
         if not encoded:
             raise ValueError("Local training received no rows")
         optimizer = torch.optim.AdamW(model.parameters(), lr=self.learning_rate)
         supervised = 0
-        for _ in range(self.steps):
+        accesses = []
+        for epoch in range(1, self.steps + 1):
             optimizer.zero_grad()
             losses = []
-            for ids, mask in encoded:
+            visited = []
+            for position, (ids, mask) in enumerate(encoded):
+                visited.append(position)
                 if len(ids) < 2:
                     continue
                 input_ids = torch.tensor([ids], dtype=torch.long)
@@ -178,12 +194,19 @@ class LocalTinyBackend:
                 losses.append(torch.nn.functional.cross_entropy(logits.reshape(-1, logits.shape[-1]), labels.reshape(-1), ignore_index=-100))
             if not losses:
                 raise ValueError("Local training rows have no supervised tokens")
+            accesses.append({"epoch": epoch, "rank": 0,
+                             "manifest_indices": visited, "padding_indices": []})
             loss = torch.stack(losses).mean()
             loss.backward()
             optimizer.step()
         checkpoint.mkdir(parents=True, exist_ok=True)
         torch.save(model.state_dict(), checkpoint / "state.pt")
         identity = digest({"base": job.get("init_model", {}).get("identity"), "state": sha(checkpoint / "state.pt"), "steps": self.steps})
+        from .training_consumption import make_consumption_evidence
+        consumption = make_consumption_evidence(
+            order, accesses, epochs=self.steps, world_size=1,
+            padding={"enabled": False})
+        write(checkpoint / "training-consumption.json", consumption)
         write(checkpoint / "training-cost.json", {
             "schema": "training-cost-v1",
             "synthetic": True,
@@ -206,6 +229,8 @@ class LocalTinyBackend:
         }
         return {
             **model_dict,
+            "training_order": order,
+            "training_consumption": consumption,
             "epoch_checkpoints": [{
                 "epoch": 1,
                 "global_step": self.steps,

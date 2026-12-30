@@ -7,7 +7,7 @@ from .common import read,write,sha,digest,event
 
 
 def verify_initial(value,backend,output,state,*,require_receipt=True):
-    jobs=[j for j in value['jobs'] if j['method']=='initial']
+    jobs=[j for j in value['jobs'] if j.get('method')=='initial']
     if len(jobs)!=len(value['config']['domains']) or {j['domain'] for j in jobs}!=set(value['config']['domains']):
         raise ValueError('Initial jobs must cover every domain exactly once')
     initial=backend.initial(value['config']);results={}
@@ -55,7 +55,7 @@ def initial_jobs(value,backend,output,state,state_file,*,resume):
     try:
         with ThreadPoolExecutor(max_workers=cfg['runtime']['pipeline']['cpu_grading_workers']) as graders:
             try:
-                for job in (j for j in value['jobs'] if j['method']=='initial'):
+                for job in (j for j in value['jobs'] if j.get('method')=='initial'):
                     if sha(job['data'])!=job['data_sha256']:raise ValueError('Initial selection identity changed')
                     key=job['job_id'];folder=root/key/'initial';folder.mkdir(parents=True,exist_ok=True)
                     with lock:

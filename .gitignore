@@ -14,6 +14,7 @@ dist/
 /checkpoints/
 /gradient_cache/
 /runs/
+/.vscode/sftp.json
 /artifacts/
 /assets/
 /storage/

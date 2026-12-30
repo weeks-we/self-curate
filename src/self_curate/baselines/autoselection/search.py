@@ -131,6 +131,8 @@ class BudgetedRecipeSearch:
         prior_history=(),
         prior_invalid=(),
         prior_reseeds=0,
+        prior_policy_failures=(),
+        prior_search_stop=None,
         progress_hook=None,
     ):
         if isinstance(max_evaluations, bool) or not isinstance(max_evaluations, int) or max_evaluations < 1:
@@ -150,6 +152,8 @@ class BudgetedRecipeSearch:
         self.reseed_after = int(reseed_after)
         self.history = list(prior_history)
         self.invalid = list(prior_invalid)
+        self.policy_failures = list(prior_policy_failures)
+        self.search_stop = prior_search_stop
         self.evaluated = len(self.history)
         self.reseeds = int(prior_reseeds)
         self.cumulative_cost = sum(float(row.get("cost") or 0) for row in self.history)
@@ -233,6 +237,30 @@ class BudgetedRecipeSearch:
         if self.progress_hook is not None:
             self.progress_hook(self)
 
+    def _record_policy_failure(self, exc, *, stage):
+        """Save a local policy failure and stop remaining search boundedly."""
+        self.policy_failures.append({
+            "stage": stage,
+            "code": getattr(exc, "code", type(exc).__name__),
+            "reason": str(exc)[:1000],
+            "counts_against_evaluations": False,
+            "evaluated_at_stop": self.evaluated,
+        })
+        self.search_stop = {
+            "schema": "autoselection-search-stop-v1",
+            "reason": "local_policy_failure",
+            "stage": stage,
+            "code": getattr(exc, "code", type(exc).__name__),
+            "detail": str(exc)[:1000],
+            "evaluated": self.evaluated,
+            "max_evaluations": self.max_evaluations,
+            "best_recipe": self._best()["recipe"]["recipe_name"] if self._best() else None,
+            "policy_failures": len(self.policy_failures),
+            "not_retried_automatically": True,
+        }
+        if self.progress_hook is not None:
+            self.progress_hook(self)
+
     # -- ranking --------------------------------------------------------
     def _rank(self, candidates):
         completed = [entry for entry in self.history if entry["evaluation_completed"]]
@@ -274,6 +302,8 @@ class BudgetedRecipeSearch:
         proposals = 0
         max_proposals = 10 * self.max_evaluations + 10
         while self.evaluated < self.max_evaluations:
+            if self.search_stop is not None:
+                break
             if proposals > max_proposals:
                 raise BaselineError(
                     Codes.BUDGET_EXHAUSTED,
@@ -283,11 +313,19 @@ class BudgetedRecipeSearch:
                 )
             candidates = []
             for _ in range(max(1, self.ranker_samples)):
-                recipe = self.proposer.propose(
-                    {"best": best["recipe"] if best else None, "evaluated": self.evaluated},
-                    self.history,
-                    incumbent=Recipe.from_dict(best["recipe"]) if best else None,
-                )
+                try:
+                    recipe = self.proposer.propose(
+                        {"best": best["recipe"] if best else None, "evaluated": self.evaluated},
+                        self.history,
+                        incumbent=Recipe.from_dict(best["recipe"]) if best else None,
+                    )
+                except Exception as exc:
+                    from .llm_budget import PolicyResponseError
+
+                    if isinstance(exc, PolicyResponseError):
+                        self._record_policy_failure(exc, stage="propose")
+                        break
+                    raise
                 proposals += 1
                 try:
                     candidates.append((recipe, self.materialize(recipe)))
@@ -298,6 +336,8 @@ class BudgetedRecipeSearch:
                             raise
                         continue
                     raise
+            if self.search_stop is not None:
+                break
             if not candidates:
                 # stagnation reseed: random legal recipe rather than an endless edit loop
                 self.reseeds += 1
@@ -326,6 +366,8 @@ class BudgetedRecipeSearch:
             "evaluated": self.evaluated,
             "max_evaluations": self.max_evaluations,
             "invalid_candidates": len(self.invalid),
+            "policy_failures": self.policy_failures,
+            "search_stop": self.search_stop,
             "cumulative_cost": self.cumulative_cost,
             "reseeds": self.reseeds,
             "search_hash": digest(
@@ -333,6 +375,7 @@ class BudgetedRecipeSearch:
                     "best": best["selection_hash"] if best else None,
                     "history": [(h["recipe_hash"], h["utility"]) for h in self.history],
                     "invalid": [(i["recipe_hash"], i["code"]) for i in self.invalid],
+                    "search_stop": self.search_stop,
                 }
             ),
         }

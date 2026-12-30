@@ -23,7 +23,7 @@
 | 全池付费标注 | **不需要**：固定池信号（SAE/IFD/varentropy、子集状态）由本地模型/缓存在物化阶段计算；controller 只读摘要与候选状态 | `README.md` Method Overview；`src/recipe_sandbox` |
 | 本项目附加预算 | `controller_budget`：`max_cost_usd`、`max_input_tokens`、`max_output_tokens`、`max_calls` 全部先设硬上限，再允许搜索；每次 controller 调用累计记账 | 本项目配置/账本 |
 
-待用户确认：controller 的 exact model ID（不能是滚动 alias）、endpoint、单价与上面四项硬上限。
+用户已确认外部 API 用 DeepSeek（不用 GPT）：API model `deepseek-flash`（当前服务版本 `DeepSeek-V4.1-Flash-1214`，非别名）、OpenAI-compatible endpoint `https://api.deepseek.com`。密钥仍通过 OpenAI-compatible 变量 `OPENAI_API_KEY` 注入（填 DeepSeek key）；单价按 DeepSeek 官方 Flash 价目，账本保守采用高峰价，四项硬上限沿用正式配置并在服务器调用前核验。
 
 ### 2.2 Claude Code（数据选择器）
 

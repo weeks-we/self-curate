@@ -1,0 +1,1026 @@
+{
+  "schema": "ordinary-exp002-formal-v1",
+  "status": "approved_complete_materialized_merged_labels_20261230",
+  "approved": true,
+  "synthetic": false,
+  "datasets": [
+    "coding_opencodeinstruct",
+    "math_numinamath15",
+    "if_ultraif"
+  ],
+  "selection_fraction": {
+    "value": "0.10",
+    "unit": "fraction"
+  },
+  "dataset_registry": {
+    "coding_opencodeinstruct": {
+      "name": "coding_opencodeinstruct",
+      "domain": "coding",
+      "source": "nvidia/OpenCodeInstruct",
+      "source_repo": "nvidia/OpenCodeInstruct",
+      "source_revision": "8f3ba5bafe4d6e8db46082cf7ae6741bc370604d",
+      "split": "train",
+      "pool": "runs/exp002-assets-20261228/pools/coding",
+      "pool_receipt": "runs/exp002-assets-20261228/receipts/coding_pool.json",
+      "label_mapping": {
+        "version": "exp002-coding8-if6-v1",
+        "path": "configs/ordinary/exp002_merged_skills_v1.json",
+        "consumer": "self_curate.experiments.ordinary.exp002_merged_labels",
+        "consumed_pool": "runs/exp002-assets-20261228/labels/coding/consumed",
+        "skill_catalog": "runs/exp002-assets-20261228/labels/coding/consumed/skill-catalog.json",
+        "dev_plan": "runs/exp002-assets-20261228/labels/coding/consumed/dev-plan.json"
+      },
+      "dev": {
+        "per_skill": 20,
+        "path": "runs/exp002-assets-20261228/labels/coding/consumed/dev-plan.json",
+        "source": "exp002_merged_labels"
+      },
+      "checker": {
+        "domain": "coding",
+        "version": "exp001_frozen_coding_checker",
+        "path": "runs/exp002-assets-20261228/checkers/coding.json"
+      },
+      "benchmarks": [
+        "livecodebench",
+        "mbpp_plus",
+        "bigcodebench"
+      ],
+      "selection_fraction": {
+        "value": "0.10",
+        "unit": "fraction"
+      },
+      "epochs": 1,
+      "synthetic": false,
+      "note": "New OpenCodeInstruct full admissible pool exported by site; 10% selected once from frozen legal training pool."
+    },
+    "math_numinamath15": {
+      "name": "math_numinamath15",
+      "domain": "math",
+      "source": "project-numina/NuminaMath-1.5",
+      "source_repo": "project-numina/NuminaMath-1.5",
+      "source_revision": "1b05109f9e5c1ad06c0663519502416c30b300f8",
+      "split": "train",
+      "pool": "runs/exp002-assets-20261228/pools/math",
+      "pool_receipt": "runs/exp002-assets-20261228/receipts/math_pool.json",
+      "label_mapping": {
+        "version": "numina_native_problem_type_exp001",
+        "path": "docs/NATIVE_SKILL_MAPPING_ZH.md"
+      },
+      "dev": {
+        "per_skill": 20,
+        "path": "runs/exp002-assets-20261228/dev/math/selection_dev.jsonl"
+      },
+      "checker": {
+        "domain": "math",
+        "version": "project_math_verify_frozen",
+        "path": "runs/exp002-assets-20261228/checkers/math.json"
+      },
+      "benchmarks": [
+        "aime25",
+        "aime26",
+        "olympiad",
+        "gsm_plus",
+        "hmmt_feb_2026"
+      ],
+      "selection_fraction": {
+        "value": "0.10",
+        "unit": "fraction"
+      },
+      "epochs": 2,
+      "synthetic": false,
+      "note": "Old NuminaMath-1.5 admitted pool; 10% subset trained 2 epochs."
+    },
+    "if_ultraif": {
+      "name": "if_ultraif",
+      "domain": "if",
+      "source": "kkk-an/UltraIF-sft-175k",
+      "source_repo": "kkk-an/UltraIF-sft-175k",
+      "source_revision": "1c14ef537756de2a41ee75a61c34711719f18d74",
+      "split": "train",
+      "pool": "runs/exp002-assets-20261228/pools/if",
+      "pool_receipt": "runs/exp002-assets-20261228/receipts/if_pool.json",
+      "label_mapping": {
+        "version": "exp002-coding8-if6-v1",
+        "path": "configs/ordinary/exp002_merged_skills_v1.json",
+        "consumer": "self_curate.experiments.ordinary.exp002_merged_labels",
+        "consumed_pool": "runs/exp002-assets-20261228/labels/if/consumed",
+        "skill_catalog": "runs/exp002-assets-20261228/labels/if/consumed/skill-catalog.json",
+        "dev_plan": "runs/exp002-assets-20261228/labels/if/consumed/dev-plan.json"
+      },
+      "dev": {
+        "per_skill": 20,
+        "path": "runs/exp002-assets-20261228/labels/if/consumed/dev-plan.json",
+        "source": "exp002_merged_labels"
+      },
+      "checker": {
+        "domain": "if",
+        "version": "project_if_frozen_checker",
+        "path": "runs/exp002-assets-20261228/checkers/if.json"
+      },
+      "benchmarks": [
+        "ifbench",
+        "multi_if",
+        "ifscale"
+      ],
+      "selection_fraction": {
+        "value": "0.10",
+        "unit": "fraction"
+      },
+      "epochs": 1,
+      "synthetic": false,
+      "note": "New UltraIF full admissible pool; preserve complete multi-turn history; 10% subset 1 epoch."
+    }
+  },
+  "models": [
+    "qwen3_4b",
+    "llama8b",
+    "mistral7b"
+  ],
+  "model_registry": {
+    "qwen3_4b": {
+      "hf": "Qwen/Qwen3-4B",
+      "revision": "1cfa9a7208912126459214e8b04321603b3df60c",
+      "family": "qwen3",
+      "thinking": false,
+      "tool_parser": "hermes"
+    },
+    "llama8b": {
+      "hf": "meta-llama/Llama-3.1-8B-Instruct",
+      "revision": "0e9e39f249a16976918f6564b8830bc894c89659",
+      "family": "llama3",
+      "thinking": false,
+      "tool_parser": "llama3_json"
+    },
+    "mistral7b": {
+      "hf": "mistralai/Mistral-7B-Instruct-v0.3",
+      "revision": "c170c708c41dac9275d15a8fff4eca08d52bab71",
+      "family": "mistral",
+      "thinking": false,
+      "tool_parser": "mistral"
+    }
+  },
+  "model_aliases": {
+    "llama31_8b": "llama8b"
+  },
+  "ablation_variants": [],
+  "baseline_methods": [
+    "length",
+    "superfiltering",
+    "less",
+    "nice",
+    "gip_sc",
+    "uds",
+    "autoselection_k"
+  ],
+  "learning_rates": [
+    5e-06
+  ],
+  "seed": 42,
+  "subset_epochs": 1,
+  "framework_rounds": 3,
+  "ablation": {
+    "protocol": "skill_conditioned_v1",
+    "history_protocol": "structured_round_v1",
+    "dev_per_skill": 20,
+    "nice_rollouts": 4,
+    "max_inner_attempts": 5,
+    "fixed_program_variants": [
+      "v0",
+      "v1"
+    ],
+    "search_variants": [
+      "v3_no_trace",
+      "v3"
+    ],
+    "acceptance": "accept_completed",
+    "selection_rule_fixed": "fixed_program",
+    "selection_rule_search": "evaluated_best",
+    "fixed_groups_no_inner_eval": true,
+    "fixed_groups_no_revision": true,
+    "search_requires_scoring_adam": true,
+    "ours_reference": "v3",
+    "history_policy": "round_local_only",
+    "explanations": {
+      "v1-v0": "metric_refresh_effect",
+      "v3_no_trace-v1": "joint_dynamic_replanning_and_inner_search_not_isolated",
+      "v3-v3_no_trace": "trace_feedback_effect"
+    },
+    "status": "deferred_scope_pending_user",
+    "note": "Model/dataset ablation scope and dynamic value design remain pending; do not auto-start."
+  },
+  "training": {
+    "method": "full",
+    "max_length": 8192,
+    "micro_batch_size": 1,
+    "gradient_accumulation_steps": 8,
+    "world_size": 4,
+    "global_batch_size": 32,
+    "bf16": true,
+    "gradient_checkpointing": true,
+    "packing": false,
+    "warmup_ratio": 0.03,
+    "weight_decay": 0.01,
+    "logging_steps": 5,
+    "dataloader_num_workers": 4,
+    "fsdp": "native_transformers_fsdp2",
+    "length_grouping": true,
+    "require_optimized_linear_kernels": false,
+    "save_strategy": "epoch",
+    "save_total_limit": 3,
+    "save_only_model": false,
+    "optimizer": "adamw_torch_fused",
+    "fsdp_reshard_after_forward": true,
+    "pad_to_multiple_of": 8,
+    "lr_scheduler_type": "cosine",
+    "adam_beta1": 0.9,
+    "adam_beta2": 0.999,
+    "adam_epsilon": 1e-08,
+    "max_grad_norm": 1.0,
+    "dataloader_prefetch_factor": 2,
+    "parameter_scope": "all_parameters_including_embeddings_and_lm_head",
+    "master_parameter_dtype": "float32",
+    "forward_dtype": "bfloat16",
+    "weight_decay_policy": "HF_Trainer_decay_groups_exclude_bias_and_norm_record_actual_groups",
+    "supervision_policy": "last_assistant_only_v1",
+    "project_training_columns": true,
+    "learning_rates": [
+      5e-06
+    ],
+    "seed": 42
+  },
+  "benchmarks": {
+    "coding": [
+      "livecodebench",
+      "mbpp_plus",
+      "bigcodebench"
+    ],
+    "math": [
+      "aime25",
+      "aime26",
+      "olympiad",
+      "gsm_plus",
+      "hmmt_feb_2026"
+    ],
+    "if": [
+      "ifbench",
+      "multi_if",
+      "ifscale"
+    ]
+  },
+  "sampling_metrics": {
+    "aime25": {
+      "status": "confirmed",
+      "samples": 8,
+      "pass_k": [
+        8
+      ],
+      "primary": "pass@8",
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "seed": 42,
+      "include_greedy": true,
+      "sampling_parameter_basis": "ADE-inspired shared stochastic evaluation protocol; non-thinking adaptation explicitly disclosed"
+    },
+    "aime26": {
+      "status": "confirmed",
+      "samples": 8,
+      "pass_k": [
+        8
+      ],
+      "primary": "pass@8",
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "seed": 42,
+      "include_greedy": true,
+      "sampling_parameter_basis": "ADE-inspired shared stochastic evaluation protocol; non-thinking adaptation explicitly disclosed"
+    },
+    "hmmt_feb_2026": {
+      "status": "confirmed",
+      "samples": 8,
+      "pass_k": [
+        8
+      ],
+      "primary": "pass@8",
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "seed": 42,
+      "include_greedy": true,
+      "sampling_parameter_basis": "ADE-inspired shared stochastic evaluation protocol; non-thinking adaptation explicitly disclosed"
+    }
+  },
+  "evaluation_protocol_ref": {
+    "path": "configs/ordinary/exp003_runtime.example.json",
+    "evaluation": {
+      "temperature": 0,
+      "top_p": 1,
+      "max_tokens": 4096,
+      "math_max_tokens": 8192,
+      "thinking": false,
+      "replicas": 8,
+      "tensor_parallel_size": 1,
+      "max_num_seqs_per_replica": 64,
+      "max_model_len": 16384,
+      "gpu_memory_utilization": 0.9,
+      "benchmarks": {
+        "coding": [
+          "livecodebench",
+          "mbpp_plus",
+          "bigcodebench"
+        ],
+        "math": [
+          "aime25",
+          "aime26",
+          "olympiad",
+          "gsm_plus",
+          "hmmt_feb_2026"
+        ],
+        "if": [
+          "ifbench",
+          "multi_if",
+          "ifscale"
+        ]
+      },
+      "selection_on_test": false,
+      "checkpoint": "each_epoch_after_training",
+      "code_execution": "network_disabled_container_required",
+      "epochs": [
+        1,
+        2,
+        3
+      ],
+      "primary_epoch": "last_epoch_for_method",
+      "select_best_on_benchmark": false,
+      "protocol_notes": {
+        "generation": "project-defined greedy single sample; budgets are not universal official defaults",
+        "ifeval": "official strict/loose prompt and instruction metrics",
+        "ifbench": "official loose prompt accuracy primary; strict secondary",
+        "multi_if": "official four-metric mean per turn and across turns; English-only, not multilingual paper aggregate",
+        "math500_aime_gsm_plus": "project Math-Verify answer-equivalence protocol, not a universal official script",
+        "ifscale": "ifscale_local_single_attempt_v1: official keyword rules; no external coherence judge; report every density plus macro constraint accuracy",
+        "hmmt_feb_2026": "MathArena dataset train split is final_test only, 33 tasks; project Math-Verify, not official MathArena scoring"
+      },
+      "max_num_batched_tokens": 8192,
+      "enable_chunked_prefill": true,
+      "runtime_lora_switching": false,
+      "max_lora_rank": 64,
+      "benchmark_budgets": {
+        "livecodebench": {
+          "max_output_tokens": 2000,
+          "context_tokens": 16384,
+          "output_basis": "official_locked_runner_default",
+          "source_url": "https://raw.githubusercontent.com/LiveCodeBench/LiveCodeBench/28fef95ea8c9f7a547c8329f2cd3d32b92c1fa24/lcb_runner/runner/parser.py",
+          "notes": "Official output default2000; no common context limit specified. Context16384 is project capacity, not official requirement."
+        },
+        "mbpp_plus": {
+          "max_output_tokens": 768,
+          "context_tokens": 2048,
+          "output_basis": "official_locked_vllm_default",
+          "source_url": "https://raw.githubusercontent.com/evalplus/evalplus/26d6d00bb1fd0fa37f39c99d5290da67891d1c5e/evalplus/provider/base.py",
+          "notes": "Same EvalPlus vLLM context2048 default.",
+          "context_source_url": "https://raw.githubusercontent.com/evalplus/evalplus/26d6d00bb1fd0fa37f39c99d5290da67891d1c5e/evalplus/provider/vllm.py"
+        },
+        "bigcodebench": {
+          "max_output_tokens": 1280,
+          "context_tokens": 12800,
+          "output_basis": "official_locked_runner_default",
+          "source_url": "https://raw.githubusercontent.com/bigcode-project/bigcodebench/09dd993f46c3fbf3a799465bb96d524edcb0b199/bigcodebench/generate.py",
+          "notes": "Official run_codegen output1280/context12800."
+        },
+        "aime25": {
+          "max_output_tokens": 8192,
+          "context_tokens": 16384,
+          "output_basis": "project_fallback_no_universal_official_budget",
+          "source_url": "https://huggingface.co/datasets/math-ai/aime25",
+          "notes": "Competition questions do not define LLM token budgets."
+        },
+        "aime26": {
+          "max_output_tokens": 8192,
+          "context_tokens": 16384,
+          "output_basis": "project_fallback_no_universal_official_budget",
+          "source_url": "https://huggingface.co/datasets/math-ai/aime26",
+          "notes": "Competition questions do not define LLM token budgets."
+        },
+        "olympiad": {
+          "max_output_tokens": 2048,
+          "context_tokens": 16384,
+          "output_basis": "official_locked_text_model_example",
+          "source_url": "https://raw.githubusercontent.com/OpenBMB/OlympiadBench/ba5b26a7e2849940b598a9159c1190daa2b9175f/inference/code/evaluators/deepseek_evaluator.py",
+          "notes": "Author DeepSeekMath text example and GPT4 text example use2048; not mandatory for every model. No universal context cap;16384 is project choice."
+        },
+        "gsm_plus": {
+          "max_output_tokens": 2048,
+          "context_tokens": 16384,
+          "output_basis": "official_local_runner_default",
+          "source_url": "https://raw.githubusercontent.com/qtli/GSM-Plus/3474129ec12fcd3e8ac08cb037aca1928efca98c/scripts/general_model_inference.py",
+          "notes": "Author local vLLM CLI default2048; project uses own zero-shot prompt/MathVerify, not exact few-shot paper reproduction.",
+          "source_revision": "3474129ec12fcd3e8ac08cb037aca1928efca98c",
+          "source_sha256": "114333d4f751d0eeb4726ca419e69bf4c00e46c048375d86ef0cf1fcec1fc0a2"
+        },
+        "ifbench": {
+          "max_output_tokens": 4096,
+          "context_tokens": 16384,
+          "output_basis": "project_fallback_official_model_dependent",
+          "source_url": "https://github.com/allenai/IFBench/tree/488918665d53f867fa908a293769ec6e71e74aec",
+          "notes": "Authors specify temp0 but vary generated-token cap by model;4096/16384 are explicit nonthinking project choices."
+        },
+        "multi_if": {
+          "max_output_tokens": 1024,
+          "context_tokens": 16384,
+          "output_basis": "official_locked_local_vllm_default",
+          "source_url": "https://raw.githubusercontent.com/facebookresearch/Multi-IF/1cdb53ed18499ad729e0766e5d3099dd5344406f/multi_turn_instruct_following_eval_vllm.py",
+          "notes": "1024 per turn, cumulative user+assistant history must fit context. Keep project greedy protocol; author example sampling differs."
+        },
+        "hmmt_feb_2026": {
+          "max_output_tokens": 8192,
+          "context_tokens": 16384,
+          "output_basis": "project_frozen_budget",
+          "notes": "MathArena 33-task dataset; project Math-Verify boxed-answer judging, not MathArena judge replication."
+        },
+        "ifscale": {
+          "max_output_tokens": 8192,
+          "context_tokens": 16384,
+          "output_basis": "project_frozen_budget",
+          "notes": "Official prompt/rules, density10..500 step10 seeds0..4; one local greedy answer, no external coherence judge/retry. Adapted metric."
+        }
+      },
+      "budget_policy": "per_benchmark_official_runner_defaults_where_published_explicit_project_fallback_otherwise",
+      "report_all_saved_epochs": true,
+      "model_family": "qwen3",
+      "tool_parser": "hermes",
+      "served_model_name": "target-qwen3-4b",
+      "sampling_metrics": {
+        "aime25": {
+          "status": "confirmed",
+          "samples": 8,
+          "pass_k": [
+            8
+          ],
+          "primary": "pass@8",
+          "temperature": 0.6,
+          "top_p": 0.95,
+          "seed": 42,
+          "include_greedy": true,
+          "sampling_parameter_basis": "ADE-inspired shared stochastic evaluation protocol; non-thinking adaptation explicitly disclosed"
+        },
+        "aime26": {
+          "status": "confirmed",
+          "samples": 8,
+          "pass_k": [
+            8
+          ],
+          "primary": "pass@8",
+          "temperature": 0.6,
+          "top_p": 0.95,
+          "seed": 42,
+          "include_greedy": true,
+          "sampling_parameter_basis": "ADE-inspired shared stochastic evaluation protocol; non-thinking adaptation explicitly disclosed"
+        },
+        "hmmt_feb_2026": {
+          "status": "confirmed",
+          "samples": 8,
+          "pass_k": [
+            8
+          ],
+          "primary": "pass@8",
+          "temperature": 0.6,
+          "top_p": 0.95,
+          "seed": 42,
+          "include_greedy": true,
+          "sampling_parameter_basis": "ADE-inspired shared stochastic evaluation protocol; non-thinking adaptation explicitly disclosed"
+        }
+      },
+      "enable_tool_calling": false
+    },
+    "runtime": {
+      "execution": "server",
+      "offline": true,
+      "automatic_parameter_changes": false,
+      "require_server_smoke": true,
+      "pipeline": {
+        "enabled": false,
+        "lanes": 6,
+        "gpus_per_lane": 1,
+        "cpu_grading_workers": 2,
+        "grader_cpus_per_job": 8,
+        "grader_memory_gb": 48,
+        "base_port": 8000,
+        "port_stride": 100,
+        "stable_job_assignment": "domain_learning_rate_group_modulo_lanes",
+        "overlap": "six_independent_domain_lr_groups_with_async_cpu_grading",
+        "applies_to": [
+          "ordinary_branches",
+          "nice_sft_branches"
+        ],
+        "nice_gradient_phase": "exclusive_all_8_gpus"
+      },
+      "checkpoint_cleanup": {
+        "enabled": true,
+        "after": "all_branch_evaluations_verified",
+        "preserve": "results_cost_state_checksums_only",
+        "recoverability": "selection_and_retirement_receipts_validate_completed_pruned_branches_without_retraining",
+        "preserve_last": false,
+        "final_lr_retention": "none",
+        "nice_final_lr_retention": "retire_all_after_verified_evaluation"
+      },
+      "initial_evaluation_order": "before_any_formal_training",
+      "initial_replicas": 8,
+      "gpu_monitor": {
+        "enabled": true,
+        "interval_seconds": 5,
+        "required_at_start": true,
+        "scope": "all_authorized_worker_GPUs",
+        "metrics": [
+          "gpu_utilization_percent",
+          "memory_controller_utilization_percent",
+          "memory_used_bytes",
+          "memory_total_bytes",
+          "power_watts"
+        ]
+      }
+    }
+  },
+  "references": {
+    "experiment_one_config": "configs/ordinary/exp003_three_models.json",
+    "runtime_template": "configs/ordinary/exp003_runtime.example.json",
+    "baseline_template": "configs/baselines/exp-baselines.json",
+    "baseline_native_template": "configs/baselines/exp-baselines-native.json"
+  },
+  "reuse_receipts": {
+    "initial": [],
+    "full": [],
+    "random": []
+  },
+  "external_services": {
+    "autoselection_k": {
+      "api_service_profile": "opencode_go",
+      "api_policy_file": "configs/ordinary/api_services.json",
+      "provider_config_ref": "configs/ordinary/api_services.json#profiles.opencode_go",
+      "service_status": "not_approved_pending_terms_and_use_confirmation",
+      "approved_for_call": false,
+      "usage_confirmation_required": [
+        "allowed purpose/environment confirmed against provider terms",
+        "batch annotation/automated agent labeling confirmed or rejected",
+        "model-output training/distillation use confirmed or rejected",
+        "execution site, key owner, spending cap and human approver recorded"
+      ],
+      "terms_review": {
+        "status": "not_approved_pending_user_confirmation",
+        "shared_429_workspace_and_model": true,
+        "designed_for_coding_agents_not_scripted_batch": true,
+        "training_or_distillation_use_requires_separate_confirmation": true,
+        "support_notes_recorded": true
+      },
+      "historical_candidate": {
+        "provider": "opencode_go",
+        "model_id": "deepseek-v4.1-flash",
+        "model_version": "DeepSeek-V4.1-Flash-1214",
+        "model_id_status": "fixed_project_choice_exact_id_no_alias",
+        "base_url": "https://opencode.ai/inference/go/openai/v1",
+        "controller_protocol": "openai_chat_completions",
+        "key_env": [
+          "OPENCODE_API_KEY",
+          "OPENAI_API_KEY"
+        ],
+        "env": [
+          "OPENCODE_API_KEY",
+          "OPENAI_API_KEY"
+        ],
+        "legacy_env_overrides_disabled": [
+          "OPENAI_BASE_URL",
+          "AUTOSELECTION_CONTROLLER_MODEL",
+          "LLM_MODEL",
+          "THINKING_MODEL"
+        ],
+        "session_header": "x-opencode-session",
+        "session_basis": "stable_per_budget_ledger",
+        "user_agent": "self-curate-baseline-short/1.0",
+        "thinking": "disabled",
+        "capability_status": "unverified_pending_server_check",
+        "budget": {
+          "max_cost_usd": 1.0,
+          "max_input_tokens": 2000000,
+          "max_output_tokens": 200000,
+          "max_calls": 300
+        },
+        "upstream_lock": "configs/baselines/autoselection_upstream.lock.json",
+        "sae_note": "SAE/MONA only if operator requires; per-model exact asset required; no cross-model substitution; reduced operator space must be explicitly labelled and cannot be called full AutoSelection.",
+        "approved_for_call": false
+      },
+      "note": "OpenCode Go is a separate provider/terms policy reference, not an approved formal service. Support notes say 429 is a workspace/model shared request rate limit, Go targets coding agents rather than scripted batch annotation, and use of model outputs for training/distillation has separate restrictions. No automatic provider switch or paid call occurs without explicit approval."
+    },
+    "claude_code_fixed_pool": {
+      "status": "deferred_not_run",
+      "model_id": "claude-sonnet-5-5",
+      "model_id_status": "fixed_project_choice_not_paper_default",
+      "cli_path": "claude",
+      "capability_status": "deferred_by_user",
+      "env": [
+        "ANTHROPIC_API_KEY"
+      ],
+      "budget": {
+        "hard_budget_usd": 5.0,
+        "max_turns": 50,
+        "max_reads": 100,
+        "max_input_tokens": 1000000,
+        "max_output_tokens": 100000,
+        "searches_per_dataset": 1
+      },
+      "approved_for_call": false
+    }
+  },
+  "resources": {
+    "default_gpu_count": 4,
+    "allowed_gpu_counts": [
+      4,
+      8
+    ],
+    "topology_options": {
+      "4": {
+        "world_size": 4,
+        "micro_batch_size": 1,
+        "gradient_accumulation_steps": 8,
+        "global_batch_size": 32
+      },
+      "8": {
+        "world_size": 8,
+        "micro_batch_size": 1,
+        "gradient_accumulation_steps": 4,
+        "global_batch_size": 32
+      }
+    },
+    "note": "Runtime chooses 4 or 8 GPU topology; two concurrent 8-GPU jobs each need independent 4-GPU group/ports/outputs/locks."
+  },
+  "notes": "Materialized 2026-12-29 from the user-confirmed 2026-12-28 intent. Approved config: three models, LR 5e-6, Coding/IF 10% 1 epoch, Math 10% 2 epochs. Pool paths are canonical staging locations under runs/exp002-assets-20261228; executing site must either export verified pools there or override with --dataset NAME=POOL_DIR. Random/Full reuse receipts and site assets are verified separately; Claude deferred; ablation/dynamic deferred.",
+  "guided_forms": {
+    "enabled": true,
+    "protocol": "guided-knowledge-forms-v1",
+    "knowledge_forms_version": "knowledge_forms_v1",
+    "resource_sha256": "c60b396aa0f4b8543d916bbc82364ba65e52c454f229dae0e2a69bfca585ad03",
+    "domain": "if"
+  },
+  "note": "Explicit knowledge_forms_v1 guided form opt-in; materialized approved 2026-12-28/29 EXP002 baseline config. No ablation/dynamic auto-start. 2026-12-30 active merged-label config: Coding8/IF6 consumed artifacts are explicit; old 20261228 config preserved unchanged; old label mappings remain historical.",
+  "deferred_methods": [
+    "claude_code_fixed_pool"
+  ],
+  "deferred_experiments": [
+    "module_ablations",
+    "dynamic_value_followup"
+  ],
+  "model_recipe_inheritance": {
+    "policy": "Common full-parameter effective recipe inherited from verified EXP001 effective configs; no LoRA smoke recipe; per-model runtime topology may use 4x micro1xaccum8 or 8x micro1xaccum4 to keep global32.",
+    "models": {
+      "qwen3_4b": {
+        "source_refs": [
+          "configs/ordinary/exp001_qwen3_4b.json",
+          "configs/ordinary/exp003_knowledge_forms_qwen3_4b.json"
+        ],
+        "effective": "full SFT incl embeddings/lm_head; global32; max_length8192; WD0.01; warmup0.03 cosine; AdamW betas .9/.999 eps1e-8 clip1.0; FP32 master/Adam; BF16 forward; seed42; last_assistant_only_v1; non-thinking"
+      },
+      "llama8b": {
+        "source_refs": [
+          "configs/ordinary/exp003_three_models.json",
+          "configs/ordinary/exp003_knowledge_forms_llama8b.json"
+        ],
+        "effective": "same effective full-SFT recipe; global32; max_length8192; WD0.01; seed42; non-thinking llama3_json"
+      },
+      "mistral7b": {
+        "source_refs": [
+          "configs/ordinary/exp003_three_models.json",
+          "configs/ordinary/exp003_knowledge_forms_mistral7b.json"
+        ],
+        "effective": "same effective full-SFT recipe; global32; max_length8192; WD0.01; seed42; non-thinking mistral"
+      }
+    }
+  },
+  "reuse_completed": [
+    "random",
+    "full"
+  ],
+  "reuse_policy": {
+    "status": "site_receipt_paths_required_not_rerun",
+    "note": "Validate read-only EXP001 Random/Full receipts by model/domain/pool/K/epoch/recipe/protocol; missing or mismatched receipts stay missing/non_comparable and are never auto-rerun."
+  },
+  "selection_assets": {},
+  "sae_assets": {
+    "qwen3_4b": {
+      "repo": "gzxiong/sae-qwen3-4b",
+      "repo_commit": "8dafc417af1938d98a6ec79826d0ea0953300a8c",
+      "base_model_id": "Qwen/Qwen3-4B",
+      "base_revision": "1cfa9a7208912126459214e8b04321603b3df60c",
+      "layer": 22,
+      "hook_module": "layers.22 (site must confirm exact resid hook/output)",
+      "architecture": "topk",
+      "top_k": 16,
+      "activation_dim": 2560,
+      "dict_size": 81920,
+      "normalization": "site must verify published RAGLens normalization before use",
+      "feature_index_semantics": "sae_dictionary_index",
+      "weights_sha256": "pending_site_download_hash",
+      "status": "source_and_commit_known_weight_hash_and_hook_pending_site_acceptance",
+      "candidate_files": [
+        {
+          "path": "layers.22/cfg.json",
+          "kind": "config",
+          "size_bytes": null,
+          "size_note": "small config; exact byte size not captured in prior tree summary",
+          "urls": {
+            "tree": "https://huggingface.co/gzxiong/sae-qwen3-4b/tree/8dafc417af1938d98a6ec79826d0ea0953300a8c/layers.22/cfg.json",
+            "blob": "https://huggingface.co/gzxiong/sae-qwen3-4b/blob/8dafc417af1938d98a6ec79826d0ea0953300a8c/layers.22/cfg.json",
+            "raw": "https://huggingface.co/gzxiong/sae-qwen3-4b/raw/8dafc417af1938d98a6ec79826d0ea0953300a8c/layers.22/cfg.json",
+            "resolve": "https://huggingface.co/gzxiong/sae-qwen3-4b/resolve/8dafc417af1938d98a6ec79826d0ea0953300a8c/layers.22/cfg.json"
+          }
+        },
+        {
+          "path": "layers.22/sae.safetensors",
+          "kind": "weights",
+          "size_bytes": null,
+          "size_approx_bytes": 1680000000,
+          "size_note": "approx 1.68GB single layer per prior inspection; do not download all 36 layers (~60.4GB)",
+          "urls": {
+            "tree": "https://huggingface.co/gzxiong/sae-qwen3-4b/tree/8dafc417af1938d98a6ec79826d0ea0953300a8c/layers.22/sae.safetensors",
+            "blob": "https://huggingface.co/gzxiong/sae-qwen3-4b/blob/8dafc417af1938d98a6ec79826d0ea0953300a8c/layers.22/sae.safetensors",
+            "raw": "https://huggingface.co/gzxiong/sae-qwen3-4b/raw/8dafc417af1938d98a6ec79826d0ea0953300a8c/layers.22/sae.safetensors",
+            "resolve": "https://huggingface.co/gzxiong/sae-qwen3-4b/resolve/8dafc417af1938d98a6ec79826d0ea0953300a8c/layers.22/sae.safetensors"
+          }
+        }
+      ],
+      "config_match_status": "partial: cfg declares activation=topk,k=16,expansion_factor=32,d_in=2560; base_model_in_config=Qwen/Qwen3-4B",
+      "link_exists_status": "previously_observed_public_tree_and_cfg_accessible_2026-12-29; fresh_local_probe_blocked_network",
+      "author_base_revision_declared": false,
+      "base_revision_distinction": "Target binding requires 1cfa...; SAE author README is empty and cfg only names Qwen/Qwen3-4B, so author training revision is not proven equal.",
+      "loader_expectation": {
+        "example_loader_source": "not yet retrieved: README is empty; site must inspect repository Python loader/config fields and lock commit",
+        "architecture": "topk",
+        "top_k": 16,
+        "hook_layer": 22,
+        "hook_module": "layers.22 (exact residual hook/output must be confirmed from loader code; name inference insufficient)",
+        "normalization": "unknown: RAGLens normalization not proven; site must verify",
+        "bos": "unknown",
+        "token_mask": "unknown",
+        "expected_state_dict_keys": "not yet inspected; must match cfg d_in=2560,d_sae=81920"
+      },
+      "real_load_status": "not_executed_no_local_weights",
+      "real_feature_acceptance_status": "not_executed_no_local_weights",
+      "weights_hash_source": "pending site download SHA-256 or HF LFS/Xet metadata; config placeholder is not a locked hash",
+      "blockers": [
+        "weight_sha256_not_locked",
+        "hook_output_not_confirmed",
+        "author_training_revision_unproven",
+        "normalization_not_confirmed",
+        "real_loader_state_dict_not_accepted",
+        "real_encode_decode_reconstruction_not_accepted"
+      ],
+      "audit_matrix": "runs/model-adaptation-review29/sae_asset_matrix.json"
+    },
+    "llama8b": {
+      "repo": "Goodfire/Llama-3.1-8B-Instruct-SAE-l19",
+      "repo_commit": "f6775a221e47b44233af4bac2c7b65189265519a",
+      "base_model_id": "meta-llama/Llama-3.1-8B-Instruct",
+      "base_revision": "0e9e39f249a16976918f6564b8830bc894c89659",
+      "layer": 19,
+      "hook_module": "blocks.19.hook_resid_post",
+      "architecture": "non_topk_removed_features_disclosed",
+      "activation_dim": 4096,
+      "dict_size": 65536,
+      "l0_approx": 91,
+      "normalization": "site must verify release normalization before use",
+      "feature_index_semantics": "sae_dictionary_index",
+      "weights_sha256": "pending_site_download_hash",
+      "status": "exact_instruct_candidate_removed_features_and_weight_hash_pending_site_acceptance",
+      "alternative": "andyrdt/saes-llama-3.1-8b-instruct@68226a9ff81811b89d93ad5c54064aae7927cc19 BatchTopK",
+      "candidate_files": [
+        {
+          "path": "Llama-3.1-8B-Instruct-SAE-l19.pth",
+          "kind": "weights",
+          "size_bytes": 2147764320,
+          "size_note": "exact byte size from prior HF tree inspection",
+          "urls": {
+            "tree": "https://huggingface.co/Goodfire/Llama-3.1-8B-Instruct-SAE-l19/tree/f6775a221e47b44233af4bac2c7b65189265519a",
+            "blob": "https://huggingface.co/Goodfire/Llama-3.1-8B-Instruct-SAE-l19/blob/f6775a221e47b44233af4bac2c7b65189265519a/Llama-3.1-8B-Instruct-SAE-l19.pth",
+            "raw": "https://huggingface.co/Goodfire/Llama-3.1-8B-Instruct-SAE-l19/raw/f6775a221e47b44233af4bac2c7b65189265519a/Llama-3.1-8B-Instruct-SAE-l19.pth",
+            "resolve": "https://huggingface.co/Goodfire/Llama-3.1-8B-Instruct-SAE-l19/resolve/f6775a221e47b44233af4bac2c7b65189265519a/Llama-3.1-8B-Instruct-SAE-l19.pth"
+          }
+        },
+        {
+          "path": "config.yaml",
+          "kind": "metadata_not_architecture",
+          "size_bytes": null,
+          "size_note": "mostly wandb metadata, not a complete SAE architecture/loader config",
+          "urls": {
+            "tree": "https://huggingface.co/Goodfire/Llama-3.1-8B-Instruct-SAE-l19/tree/f6775a221e47b44233af4bac2c7b65189265519a",
+            "blob": "https://huggingface.co/Goodfire/Llama-3.1-8B-Instruct-SAE-l19/blob/f6775a221e47b44233af4bac2c7b65189265519a/config.yaml",
+            "raw": "https://huggingface.co/Goodfire/Llama-3.1-8B-Instruct-SAE-l19/raw/f6775a221e47b44233af4bac2c7b65189265519a/config.yaml",
+            "resolve": "https://huggingface.co/Goodfire/Llama-3.1-8B-Instruct-SAE-l19/resolve/f6775a221e47b44233af4bac2c7b65189265519a/config.yaml"
+          }
+        },
+        {
+          "path": "README.md",
+          "kind": "model_card",
+          "size_bytes": null,
+          "size_note": "describes Instruct layer19, L0≈91, removed features; not a fixed top_k specification",
+          "urls": {
+            "tree": "https://huggingface.co/Goodfire/Llama-3.1-8B-Instruct-SAE-l19/tree/f6775a221e47b44233af4bac2c7b65189265519a",
+            "blob": "https://huggingface.co/Goodfire/Llama-3.1-8B-Instruct-SAE-l19/blob/f6775a221e47b44233af4bac2c7b65189265519a/README.md",
+            "raw": "https://huggingface.co/Goodfire/Llama-3.1-8B-Instruct-SAE-l19/raw/f6775a221e47b44233af4bac2c7b65189265519a/README.md",
+            "resolve": "https://huggingface.co/Goodfire/Llama-3.1-8B-Instruct-SAE-l19/resolve/f6775a221e47b44233af4bac2c7b65189265519a/README.md"
+          }
+        }
+      ],
+      "config_match_status": "model card matches Llama-3.1-8B-Instruct layer19; hook from prior findings blocks.19.hook_resid_post; config.yaml is not architecture config",
+      "link_exists_status": "previously_observed_public_tree_weight_config_accessible_2026-12-29; fresh_local_probe_blocked_network",
+      "author_base_revision_declared": false,
+      "base_revision_distinction": "Model card targets Llama-3.1-8B-Instruct but does not prove the target 0e9e... revision; target revision is a project binding requirement, not an author declaration.",
+      "loader_expectation": {
+        "example_loader_source": "author notebook/loading example must be retrieved and locked; not available in config.yaml",
+        "architecture": "published SAE with removed features disclosed; L0≈91 empirical, not fixed top_k",
+        "top_k": null,
+        "removed_features_disclosed": true,
+        "hook_layer": 19,
+        "hook_module": "blocks.19.hook_resid_post",
+        "d_in": 4096,
+        "d_sae": 65536,
+        "normalization": "unknown: verify release normalization",
+        "bos": "unknown",
+        "token_mask": "unknown",
+        "expected_state_dict_keys": "must inspect .pth state_dict keys/shapes before accepting; do not assume SAE Lens/TopK schema"
+      },
+      "real_load_status": "not_executed_no_local_weights",
+      "real_feature_acceptance_status": "not_executed_no_local_weights",
+      "weights_hash_source": "pending site download SHA-256 or HF LFS/Xet metadata; not fabricated",
+      "blockers": [
+        "weight_sha256_not_locked",
+        "author_loader_example_not_locked",
+        "state_dict_keys_shapes_not_inspected",
+        "normalization_not_confirmed",
+        "bos_token_mask_not_confirmed",
+        "removed_features_must_be_disclosed_in_results",
+        "real_load_and_feature_acceptance_not_executed"
+      ],
+      "audit_matrix": "runs/model-adaptation-review29/sae_asset_matrix.json",
+      "top_k": null,
+      "removed_features_disclosed": true
+    },
+    "mistral7b": {
+      "repo": "lmxxf/mistral-7b-v03-sae-layer22",
+      "repo_commit": "4de8e6dfab93b7495e49989565d31659cc4c23e6",
+      "base_model_id": "mistralai/Mistral-7B-Instruct-v0.3",
+      "base_revision": "c170c708c41dac9275d15a8fff4eca08d52bab71",
+      "layer": 22,
+      "hook_module": "blocks.22.hook_resid_post",
+      "architecture": "jumprelu",
+      "activation_dim": 4096,
+      "dict_size": 16384,
+      "normalization": "normalize_activations expected_average_only_in",
+      "feature_index_semantics": "sae_dictionary_index",
+      "weights_sha256": "pending_site_download_hash",
+      "status": "candidate_exact_instruct_cfg_weight_hash_license_and_reconstruction_pending_site_acceptance",
+      "candidate_files": [
+        {
+          "path": "cfg.json",
+          "kind": "config",
+          "size_bytes": null,
+          "size_note": "config content previously inspected; exact byte size not revalidated",
+          "urls": {
+            "tree": "https://huggingface.co/lmxxf/mistral-7b-v03-sae-layer22/tree/4de8e6dfab93b7495e49989565d31659cc4c23e6",
+            "blob": "https://huggingface.co/lmxxf/mistral-7b-v03-sae-layer22/blob/4de8e6dfab93b7495e49989565d31659cc4c23e6/cfg.json",
+            "raw": "https://huggingface.co/lmxxf/mistral-7b-v03-sae-layer22/raw/4de8e6dfab93b7495e49989565d31659cc4c23e6/cfg.json",
+            "resolve": "https://huggingface.co/lmxxf/mistral-7b-v03-sae-layer22/resolve/4de8e6dfab93b7495e49989565d31659cc4c23e6/cfg.json"
+          }
+        },
+        {
+          "path": "sae_weights.safetensors",
+          "kind": "weights",
+          "size_bytes": 537018768,
+          "size_note": "exact byte size from prior HF tree inspection",
+          "urls": {
+            "tree": "https://huggingface.co/lmxxf/mistral-7b-v03-sae-layer22/tree/4de8e6dfab93b7495e49989565d31659cc4c23e6",
+            "blob": "https://huggingface.co/lmxxf/mistral-7b-v03-sae-layer22/blob/4de8e6dfab93b7495e49989565d31659cc4c23e6/sae_weights.safetensors",
+            "raw": "https://huggingface.co/lmxxf/mistral-7b-v03-sae-layer22/raw/4de8e6dfab93b7495e49989565d31659cc4c23e6/sae_weights.safetensors",
+            "resolve": "https://huggingface.co/lmxxf/mistral-7b-v03-sae-layer22/resolve/4de8e6dfab93b7495e49989565d31659cc4c23e6/sae_weights.safetensors"
+          }
+        }
+      ],
+      "config_match_status": "cfg explicitly names Mistral-7B-Instruct-v0.3, blocks.22.hook_resid_post, d_in4096, d_sae16384, jumprelu",
+      "link_exists_status": "previously_observed_public_tree_cfg_weights_accessible_2026-12-29; fresh_local_probe_blocked_network",
+      "author_base_revision_declared": false,
+      "base_revision_distinction": "cfg names the model but does not prove target revision c170...; author revision remains unverified.",
+      "loader_expectation": {
+        "example_loader_source": "no model card; cfg contains loader parameters; site must inspect cfg/state_dict and use JumpReLU loader, never TopK loader",
+        "architecture": "jumprelu",
+        "top_k": null,
+        "hook_layer": 22,
+        "hook_module": "blocks.22.hook_resid_post",
+        "d_in": 4096,
+        "d_sae": 16384,
+        "normalization": "normalize_activations expected_average_only_in",
+        "prepend_bos": true,
+        "center_writing_weights": false,
+        "context_size": 256,
+        "training_data_path": "/workspace/datasets/lmsys_chat_mistral",
+        "bos": "prepend_bos=true in cfg; token mask semantics still require site check",
+        "token_mask": "unknown_site_check",
+        "expected_state_dict_keys": "must inspect safetensors keys/shapes; JumpReLU threshold and encoder/decoder shapes must match cfg"
+      },
+      "real_load_status": "not_executed_no_local_weights",
+      "real_feature_acceptance_status": "not_executed_no_local_weights",
+      "weights_hash_source": "pending site download SHA-256 or HF LFS metadata; not fabricated",
+      "blockers": [
+        "weight_sha256_not_locked",
+        "license_not_declared",
+        "author_identity_unverified",
+        "state_dict_keys_shapes_not_inspected",
+        "jumprelu_loader_and_threshold_not_accepted",
+        "bos_token_mask_not_confirmed",
+        "real_load_and_feature_acceptance_not_executed"
+      ],
+      "audit_matrix": "runs/model-adaptation-review29/sae_asset_matrix.json",
+      "top_k": null,
+      "prepend_bos": true,
+      "center_writing_weights": false,
+      "normalize_activations": "expected_average_only_in",
+      "license": "not_declared"
+    }
+  },
+  "materialized_from": [
+    "configs/ordinary/exp002_formal_20261228_three_models_knowledge_forms.json"
+  ],
+  "length_selection_policy": {
+    "tokenizer": "target_model_native",
+    "scope": "per_model_per_dataset",
+    "cross_model_selection_reuse": false,
+    "field": "answer_tokens",
+    "direction": "descending",
+    "tie_break": "sample_id",
+    "identity_required": [
+      "target_model_revision",
+      "tokenizer_hash",
+      "template_hash",
+      "pool_hash"
+    ]
+  },
+  "api_policy": {
+    "path": "configs/ordinary/api_services.json",
+    "status": "separate_from_algorithm_and_budget_ledger",
+    "approved_for_call": false
+  },
+  "sae_asset_policy": {
+    "no_cross_model_substitution": true,
+    "distinct_dictionary_index_space_per_model": true,
+    "full_sae_autoselection_blocked_until_real_acceptance": true
+  },
+  "label_contract": {
+    "version": "exp002-coding8-if6-v1",
+    "config": "configs/ordinary/exp002_merged_skills_v1.json",
+    "consumer": "self_curate.experiments.ordinary.exp002_merged_labels",
+    "datasets": {
+      "coding_opencodeinstruct": {
+        "version": "exp002-coding8-if6-v1",
+        "consumed_pool": "runs/exp002-assets-20261228/labels/coding/consumed",
+        "skill_catalog": "runs/exp002-assets-20261228/labels/coding/consumed/skill-catalog.json",
+        "dev_plan": "runs/exp002-assets-20261228/labels/coding/consumed/dev-plan.json"
+      },
+      "if_ultraif": {
+        "version": "exp002-coding8-if6-v1",
+        "consumed_pool": "runs/exp002-assets-20261228/labels/if/consumed",
+        "skill_catalog": "runs/exp002-assets-20261228/labels/if/consumed/skill-catalog.json",
+        "dev_plan": "runs/exp002-assets-20261228/labels/if/consumed/dev-plan.json"
+      }
+    },
+    "task_only_policy": "IF task_* independent; task-only empty-constraint rows excluded from training and selection by default",
+    "math_legacy": {
+      "dataset": "math_numinamath15",
+      "mapping": "numina_native_problem_type_exp001",
+      "openmath_relabel": false
+    },
+    "legacy_configs_preserved": true
+  },
+  "paper_report_overrides": {
+    "qwen3_4b": {
+      "math": {
+        "aime25": "pass@1",
+        "aime26": "pass@1"
+      },
+      "basis": "user table requirement 2026-12-30: Qwen AIME pass@1"
+    },
+    "llama8b": {
+      "math": {
+        "aime25": "pass@8",
+        "aime26": "pass@8"
+      },
+      "basis": "user existing requirement pass@8"
+    },
+    "mistral7b": {
+      "math": {
+        "aime25": "pass@8",
+        "aime26": "pass@8"
+      },
+      "basis": "user existing requirement pass@8"
+    },
+    "excluded_from_paper_table": [
+      "hmmt_feb_2026"
+    ],
+    "excluded_reason": "user removed HMMT Feb2026 from main table 2026-12-30; frozen formal protocol retained, not silently deleted",
+    "domain_aggregation": "equal-weight across included benchmarks; any missing benchmark makes domain avg missing",
+    "overall_aggregation": "equal-weight across three domain avgs; any missing domain makes overall missing"
+  }
+}

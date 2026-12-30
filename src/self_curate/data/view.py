@@ -289,6 +289,10 @@ class MetricView:
         self._signal_keys = MappingProxyType(signal_keys)
         self._gradient_keys = MappingProxyType(gradient_keys)
         self._data_ids = tuple(by_id)
+        # Trace helpers memoize immutable per-record identities for this view.
+        # Views are frozen snapshots; rebuild a view explicitly after enrichment.
+        self._flow_record_ref_cache = {}
+        self._flow_metric_cells_cache = {}
 
     @property
     def data_ids(self):

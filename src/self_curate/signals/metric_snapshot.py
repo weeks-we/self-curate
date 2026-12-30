@@ -102,7 +102,10 @@ def build_snapshot(records, *, round_index, model_hash, program_hash, exposure_h
 
 def validate_snapshot(snapshot, records):
     by_id = {r.data_id:r for r in records}
-    if set(snapshot.mapping) != set(by_id):raise ValueError("Metric snapshot pool changed")
+    if set(snapshot.mapping) != set(by_id):
+        missing = sorted(set(snapshot.mapping) - set(by_id))[:5]
+        extra = sorted(set(by_id) - set(snapshot.mapping))[:5]
+        raise ValueError(f"Metric snapshot pool changed missing={missing} extra={extra}")
     for i,row in snapshot.mapping.items():
         for metric,entry in row.items():
             if entry.content_hash != by_id[i].content_hash:raise ValueError(f"Content changed for {i}/{metric}")

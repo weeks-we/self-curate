@@ -60,16 +60,34 @@ def _row_for(manifest, checkpoint, group, sample_id, checkpoint_hash):
 
 
 def _task_gradient(task, *, model, parameters, sketch, device, policy, do_normalize, worst_case_protect, tor, sign=1.0):
-    """Return projected reward-weighted sequence gradient for one dev task."""
+    """Return projected reward-weighted sequence gradient for one dev task.
+
+    Mirrors ``nice.collector.collect_target_features``: gradients are
+    accumulated *before* projection, weights include the exact supervised token
+    count when ``do_normalize=False``, rejection divides by the number of kept
+    rollouts, and only then is the accumulated vector projected and
+    row-normalized.  Projecting/normalizing each rollout separately changed the
+    weighted sum whenever rollout gradient norms differed.
+    """
     prompt_ids = list(task["prompt_ids"])
+    if not prompt_ids:
+        raise BaselineError(Codes.INVALID_SCORE, "NICE development task needs a nonempty prompt")
     rollouts = list(task["rollouts"])
+    if not rollouts:
+        raise BaselineError(Codes.INVALID_SCORE, "NICE development task has no rollouts")
     rewards = [float(r["reward"]) for r in rollouts]
-    counts = [max(1, len(r["ids"])) for r in rollouts]
+
+    def supervised_count(ids):
+        if not isinstance(ids, list) or not ids:
+            raise BaselineError(Codes.INVALID_SCORE, "Development rollout has no generated tokens")
+        return len(ids) - (1 if not prompt_ids else 0)
+
+    counts = [supervised_count(r["ids"]) for r in rollouts]
     kept, info = kept_weights(
         rewards,
         float(task["reference"]["reward"]),
         policy=policy,
-        tokens=[1] * len(rollouts),
+        tokens=counts,
         do_normalize=do_normalize,
         worst_case_protect=worst_case_protect,
     )
@@ -100,38 +118,44 @@ def _task_gradient(task, *, model, parameters, sketch, device, policy, do_normal
             raise BaselineError(Codes.INVALID_SCORE, "Development rollout has no generated tokens")
         return loss, supervised
 
-    def add(ids, weight):
+    def add(ids, weight, expected_tokens):
         nonlocal accumulator
         loss, supervised = mean_nll(ids)
-        # Convert mean NLL to sequence SUM-NLL before backward.  do_normalize keeps
-        # the mean-loss convention explicitly, matching the collector/reward logic.
-        scale = 1.0 if do_normalize else float(supervised)
-        loss = loss * scale
+        if supervised != expected_tokens:
+            raise BaselineError(
+                Codes.INVALID_SCORE,
+                "Sign-check supervised token count differs from the rollout token count",
+                expected=expected_tokens,
+                actual=supervised,
+            )
         grads = tor.autograd.grad(loss, [p for _, p in parameters], allow_unused=True, retain_graph=False)
         flat = tor.cat([
             (g if g is not None else tor.zeros_like(p)).reshape(-1)
             for (_, p), g in zip(parameters, grads)
         ]).float()
-        projected = sketch.project(flat)
-        norm = tor.linalg.vector_norm(projected)
-        if norm > 0:
-            projected = projected / norm
-        # sign=+1 is grad(-log p); sign=-1 is the opposite +log p convention.
-        accumulator = sign * weight * projected if accumulator is None else accumulator + sign * weight * projected
+        # sign=+1 is grad(-log p) of the mean NLL; weight already carries
+        # reward * supervised tokens / rejection denominator (or mean-loss
+        # weight when do_normalize=True), exactly as in the collector.
+        contribution = sign * float(weight) * flat
+        accumulator = contribution if accumulator is None else accumulator + contribution
         lengths.append(supervised)
 
     if kept:
         for index, weight in kept:
-            add(rollouts[index]["ids"], float(weight))
+            add(rollouts[index]["ids"], float(weight), counts[index])
     elif info["fallback"]:
-        add(task["reference"]["ids"], float(task["reference"]["reward"]))
+        reference_ids = task["reference"]["ids"]
+        reference_count = supervised_count(reference_ids)
+        scale = 1.0 if do_normalize else float(reference_count)
+        add(reference_ids, float(task["reference"]["reward"]) * scale, reference_count)
     dimension = sketch.dimension
     if accumulator is None:
         accumulator = tor.zeros(dimension, dtype=tor.float32, device=device)
-    norm = tor.linalg.vector_norm(accumulator)
+    projected = sketch.project(accumulator)
+    norm = tor.linalg.vector_norm(projected.float())
     if norm > 0:
-        accumulator = accumulator / norm
-    return accumulator.detach().float().cpu().numpy(), {
+        projected = projected / norm
+    return projected.detach().float().cpu().numpy(), {
         "lengths": lengths,
         "kept": len(kept),
         "fallback": bool(info["fallback"]),

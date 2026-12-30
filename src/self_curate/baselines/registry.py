@@ -77,6 +77,18 @@ METHODS: dict[str, MethodSpec] = {
         notes="Static max response NLL; optional, needs a complete NLL cache.",
         table="extension",
     ),
+    "gip_sc": MethodSpec(
+        name="gip_sc",
+        family="static",
+        track="A",
+        status="implemented",
+        adapter="self_curate.baselines.gip_sc.selector:GIPSCSelector",
+        upstream="https://aclanthology.org/2026.emnlp-main.1814/",
+        commit=None,
+        requires=("encoder_vectors",),
+        notes="GIP+SC: self-compression row-sum initial scores + residual greedy coverage; shared across target models.",
+        table="static",
+    ),
     "superfiltering": MethodSpec(
         name="superfiltering",
         family="static",

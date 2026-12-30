@@ -102,4 +102,20 @@ if result.status == "completed":
 - 不改变 V0 固定教材定义。后续配置由实验控制层显式决定是否调用刷新；V0/Random 等关闭路径仍需实现。
 - 尚需统一配置 runner、跨轮装配/恢复、真实模型和任务适配，以及正式配置/handoff。当前模块通过 CPU/mock 验收不表示已有真实实验结果。
 
+## 6. V1 混合快照适配（2026-12-16）
+
+普通消融 V1 在固定程序/固定 P0 且第 2/3 轮按技能局部刷新时，由
+`v3_experiment.py` 每轮构建并持久化逐样本逐指标的 `MetricSnapshot`：刷新范围内
+的记录取当前接收模型的新 NLL/entropy，范围外保留先前快照单元（M0/M1/M2 混合），
+且映射覆盖完整锁定池；V0 始终使用同一 S0 快照。`snapshot_history` 记录第
+1/2/3 轮快照身份；`metric_versions` 从已持久化快照单元逐样本/逐指标投影来源，
+不再依赖信号元组顺序猜测。第 2 轮后及第 3 轮快照持久化后新进程恢复时，刷新服务
+从保存快照继承未刷单元，不因刷新范围缩小程序合法 P0 池。
+`framework_adapters._RefreshView.focused_context` 在挂有 `MetricSnapshot` 时返回
+完整池 `SnapshotView`，质量/曝光/程序规则决定候选，而不是把 refresh 的
+`eligible_ids` 子集当成搜索白名单；缺失、篡改或旧的不完整 `snapshot_history`
+状态在恢复/消费时拒绝，不能直接认定完成。V1 回归证据见
+`runs/check_v1_snapshot_regression.py` 与 `runs/check_exp002_ablations.py`
+（`runs/final-check_v1_snapshot_regression.log`、三技能局部刷新与 12 分支证据）。
+
 相关契约：[指标计算](SIGNAL_COMPUTATION_ZH.md)、[共享资产](EXPERIMENT_ASSETS_ZH.md)、[外层训练](OUTER_TRAINING_ZH.md)、[执行总览](README.md)。

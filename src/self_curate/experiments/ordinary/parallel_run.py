@@ -120,13 +120,14 @@ class Pipeline:
 
 def ordinary_jobs(value,backend,output,state,state_file,resume):
     def run(index,job,lane,cfg,pipe):
-        if sha(job['data'])!=job['data_sha256']:raise ValueError('Selected data changed')
-        if job.get('selection_artifact'):
-            from self_curate.baselines.selection_artifact import verify_training_job
-            verify_training_job(job)
-        key=job['job_id'];folder=Path(output)/key;folder.mkdir(exist_ok=True)
         if job.get('learning_rate') is not None:cfg['training']['learning_rate']=job['learning_rate']
         cfg['training']['epochs']=job.get('epochs',cfg['training']['epochs'])
+        from self_curate.baselines.gip_sc.training_gate import enforce_plan_job_gate
+        # Unified gate precedes reuse/retired receipts and every trainer call.
+        enforce_plan_job_gate(job, plan=value, config=cfg, backend=lane,
+                              branch_config=cfg)
+        if sha(job['data'])!=job['data_sha256']:raise ValueError('Selected data changed')
+        key=job['job_id'];folder=Path(output)/key;folder.mkdir(exist_ok=True)
         prior=pipe.record(key)
         uds_mode=bool(cfg['training'].get('uds'))
         if job['method']=='initial':
@@ -151,9 +152,8 @@ def ordinary_jobs(value,backend,output,state,state_file,resume):
             return
         if 'model' not in prior:
             pipe.put(key,'train')
-            if job['method']!='initial' and job.get('selection_artifact'):
-                from self_curate.baselines.selection_artifact import verify_training_job
-                verify_training_job(job)
+            enforce_plan_job_gate(job, plan=value, config=cfg, backend=lane,
+                                  branch_config=cfg)
             model=lane.initial(cfg) if job['method']=='initial' else lane.train(job,cfg,folder,resume=resume)
             pipe.put(key,'model_published',model=model)
         else:model=prior['model']
@@ -187,7 +187,7 @@ def ordinary_jobs(value,backend,output,state,state_file,resume):
             pipe.put(key,'checkpoints_retired',retirement=result)
     from .initial_evaluation import verify_initial
     verify_initial(value,backend,output,state)
-    jobs=[j for j in value['jobs'] if j['method']!='initial']
+    jobs=[j for j in value['jobs'] if j.get('method')!='initial']
     event(output,'ordinary_phase',phase='trained_branches')
     Pipeline(backend,value['config'],output,state,state_file,'completed').run(jobs,run)
 

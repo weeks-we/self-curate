@@ -3,6 +3,46 @@ from self_curate.contracts import TokenizerRef,digest
 from .rendering import ChatTemplateTokenizer
 
 
+class RequestTemplateTokenizer:
+    """Native tokenizer adapter for full-request-shape token accounting.
+
+    Unlike the supervision ``ChatTemplateTokenizer`` (whose ``encode`` consumes
+    aligned messages and returns a signed conversation), this adapter exposes
+    the native text-tokenizer interface: ``apply_chat_template(...tokenize=True)``
+    for one complete request render including tools, and
+    ``encode(text, add_special_tokens=False)`` for plain text.  Profile-specific
+    request chat-template kwargs (for example Qwen3 ``enable_thinking=false``)
+    are injected once here so the counting path follows the actual request.
+    """
+    is_request_template_tokenizer = True
+
+    def __init__(self, tokenizer, *, chat_template_kwargs=None, identity=None):
+        self.tokenizer = tokenizer
+        self.chat_template_kwargs = dict(chat_template_kwargs or {})
+        self.identity = identity
+        self.tokenizer_identity = identity
+
+    def apply_chat_template(self, messages, tools=None, tokenize=True,
+                            add_generation_prompt=True, **kwargs):
+        options = {"tokenize": tokenize,
+                   "add_generation_prompt": add_generation_prompt}
+        if tools is not None:
+            options["tools"] = tools
+        merged = {**self.chat_template_kwargs, **kwargs}
+        options.update(merged)
+        value = self.tokenizer.apply_chat_template(messages, **options)
+        if tokenize and hasattr(value, "keys"):
+            return value["input_ids"]
+        return value
+
+    def encode(self, text, add_special_tokens=False):
+        return self.tokenizer.encode(text, add_special_tokens=add_special_tokens)
+
+    def __getattr__(self, name):
+        tokenizer = object.__getattribute__(self, "tokenizer")
+        return getattr(tokenizer, name)
+
+
 class NativeAssistantTrimTokenizer(ChatTemplateTokenizer):
     """Align native Mistral assistant trim without changing source conversations."""
     def align(self,messages):

@@ -68,7 +68,7 @@ def apply(root,state,state_file,records,decision,backend,*,nice=False):
 
 def ordinary(plan,backend,root,state,state_file):
     if plan['config']['runtime'].get('checkpoint_cleanup',{}).get('final_lr_retention')!='best_domain_macro_mean':return
-    jobs=[j for j in plan['jobs'] if j['method']!='initial']
+    jobs=[j for j in plan['jobs'] if j.get('method')!='initial']
     records={j['job_id']:state['completed'][j['job_id']] for j in jobs}
     if any(v.get('status')=='incomplete_budget' or v['model'].get('budget_status')=='insufficient' for v in records.values()):return
     groups={};scores={};kept=[]

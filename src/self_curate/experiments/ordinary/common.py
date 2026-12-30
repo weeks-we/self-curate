@@ -41,7 +41,7 @@ def atomic_replace(source,target):
 def write(path, value):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + '.' + uuid4().hex + '.tmp')
+    temporary = path.with_name(path.name + '.' + uuid4().hex[:8] + '.tmp')
     with temporary.open('w',encoding='utf-8') as stream:
         stream.write(json.dumps(value,ensure_ascii=False,indent=2,allow_nan=False))
         stream.flush();os.fsync(stream.fileno())
@@ -58,7 +58,7 @@ def rows(path):
 def jsonl(path, values):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(path.name + '.' + uuid4().hex + '.tmp')
+    temp = path.with_name(path.name + '.' + uuid4().hex[:8] + '.tmp')
     with temp.open('w', encoding='utf-8') as stream:
         for value in values:
             stream.write(json.dumps(value, ensure_ascii=False, allow_nan=False) + '\n')

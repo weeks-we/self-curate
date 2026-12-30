@@ -26,7 +26,8 @@ def grade(backend,tasks,predictions,output):
         return {'path':str(result.resolve()),'sha256':sha(result)}
     command=['docker','run','--rm','--network','none','--read-only','--pids-limit','1024',
              '--memory','48g','--cpus','8','--tmpfs','/tmp:rw,size=8g','--tmpfs','/root/.cache:rw,size=2g',
-             '-e','SELF_CURATE_GRADER_SANDBOX=1','-e','HF_HUB_OFFLINE=1','-e','PYTHONPATH=/app/src']
+             '-e','SELF_CURATE_GRADER_SANDBOX=1','-e','HF_HUB_OFFLINE=1','-e','PYTHONPATH=/app/src',
+             '-e','CUDA_VISIBLE_DEVICES=','-e','NVIDIA_VISIBLE_DEVICES=']
     for directory,prefix in ((bindings['storage'],'/assets'),(bindings['run_root'],'/results'),(bindings['project'],'/app')):
         command+=['--mount',f'type=bind,src={Path(directory).resolve()},dst={prefix},readonly']
     command+=['--mount',f'type=bind,src={root.resolve()},dst={inside(root)}',bindings['grader_image'],

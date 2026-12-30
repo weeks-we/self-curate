@@ -1,0 +1,60 @@
+{
+  "schema": "exp002-merged-skills-v1",
+  "version": "exp002-coding8-if6-v1",
+  "source_taxonomy_version": "exp002-compact10-evidence-v4",
+  "domains": {
+    "coding": {
+      "definitions": {
+        "alg_structures_dp": "数据结构与动态规划：非平凡结构、位运算、区间查询、动态规划及摊还分析。",
+        "alg_search_sort_greedy": "搜索排序与贪心：搜索、回溯、双指针、归并、排序算法及贪心策略。",
+        "strings_text": "字符串与文本处理：解析、正则、校验、模板、编码和文本转换。",
+        "data_processing": "结构化数据处理：数组、列表、表格、记录的转换、过滤、聚合和遍历。",
+        "file_io_serialization": "文件与序列化：文件路径、读写、文件系统及 JSON/CSV/XML/二进制等格式解析和序列化。",
+        "numerical_scientific": "数值与科学计算：数值算法、数学公式、统计、矩阵、几何和模拟。",
+        "systems_services": "系统与服务编程：网络/API/协议、数据库查询和持久化、进程线程/异步并发、命令行及系统接口。",
+        "software_engineering": "软件设计与维护：独立的架构设计、调试、测试、重构、配置和工具工作。"
+      },
+      "mapping": {
+        "alg_structures_dp": "alg_structures_dp",
+        "alg_search_sort_greedy": "alg_search_sort_greedy",
+        "strings_text": "strings_text",
+        "data_processing": "data_processing",
+        "file_io_serialization": "file_io_serialization",
+        "numerical_scientific": "numerical_scientific",
+        "web_network_api": "systems_services",
+        "databases_sql": "systems_services",
+        "systems_concurrency": "systems_services",
+        "software_engineering": "software_engineering"
+      }
+    },
+    "if": {
+      "definitions": {
+        "textual_constraints": "字词与书写约束：要求或禁止具体字词、短语、符号，以及大小写或标点规则。",
+        "required_content": "内容覆盖约束：要求包含或排除的特定要点、事实、概念和子问题；主题本身不算。",
+        "response_structure": "回答结构约束：输出格式/模板、多版本或组合结构、规定顺序及开头结尾内容或事件。",
+        "length": "回答数量与长度：明确可测的字数、词数、句段数、条目数或示例数量上下界。",
+        "language_style": "语言与表达风格：明确要求的自然语言/方言、语气、文体、角色、正式程度或表达风格。",
+        "context_reference": "上下文依赖：必须依赖历史对话确定指代对象、修改目标、排除项或仍有效的继承约束。"
+      },
+      "mapping": {
+        "lexical": "textual_constraints",
+        "case_punctuation": "textual_constraints",
+        "required_content": "required_content",
+        "format": "response_structure",
+        "composition": "response_structure",
+        "boundary": "response_structure",
+        "length": "length",
+        "language": "language_style",
+        "style": "language_style",
+        "context_reference": "context_reference"
+      }
+    }
+  },
+  "policy": {
+    "merge": "map each original skill, deduplicate per data ID, preserve original skills and provenance",
+    "empty": "preserve empty; never fabricate a constraint label",
+    "needs_review": "preserve flag; merged labels do not establish acceptance or quality",
+    "if_task_skills": "separate task_* dimension; exclude newly task-labeled empty-constraint rows from training and selection by default",
+    "legacy_configs": "unchanged; consumers must explicitly opt into this version"
+  }
+}

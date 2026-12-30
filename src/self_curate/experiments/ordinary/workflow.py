@@ -71,7 +71,7 @@ def plan(config, pools, output, *, synthetic=False):
             if lr is not None and len(rates)>1:value['job_id']+='-lr'+format(lr,'.8g')
             expanded.append(value)
     order=['initial']+cfg['runtime']['pipeline'].get('method_order',['full','random05','random10','random20','random30'])
-    jobs=sorted(expanded,key=lambda j:(j['method']!='initial',cfg['domains'].index(j['domain']),-1 if j['learning_rate'] is None else rates.index(j['learning_rate']),order.index(j['method'])))
+    jobs=sorted(expanded,key=lambda j:(j.get('method')!='initial',cfg['domains'].index(j['domain']),-1 if j['learning_rate'] is None else rates.index(j['learning_rate']),order.index(j['method'])))
     nice_plan=None
     if cfg.get('nice',{}).get('enabled'):
         from .nice_experiment import prepare
@@ -163,6 +163,14 @@ def execute(plan_file,backend,*,resume=False):
             ordinary_jobs(value,backend,output,state,state_file,resume)
         else:
             for index,job in enumerate(value['jobs']):
+                import copy
+                branch_config=copy.deepcopy(config)
+                if job.get('learning_rate') is not None:branch_config['training']['learning_rate']=job['learning_rate']
+                branch_config['training']['epochs']=job.get('epochs',config['training']['epochs'])
+                from self_curate.baselines.gip_sc.training_gate import enforce_plan_job_gate
+                # Unified gate precedes both trainer execution and reuse/completed receipts.
+                enforce_plan_job_gate(job, plan=value, config=config, backend=backend,
+                                      branch_config=branch_config)
                 if sha(job['data'])!=job['data_sha256']:
                     raise ValueError('Selection changed')
                 key=job['job_id']
@@ -174,13 +182,8 @@ def execute(plan_file,backend,*,resume=False):
                 if 'model' not in prior:
                     state['pending']={'job':key,'phase':'train'}
                     write(state_file,state)
-                    if job.get('selection_artifact'):
-                        from self_curate.baselines.selection_artifact import verify_training_job
-                        verify_training_job(job)
-                    import copy
-                    branch_config=copy.deepcopy(config)
-                    if job.get('learning_rate') is not None:branch_config['training']['learning_rate']=job['learning_rate']
-                    branch_config['training']['epochs']=job.get('epochs',config['training']['epochs'])
+                    enforce_plan_job_gate(job, plan=value, config=config, backend=backend,
+                                          branch_config=branch_config)
                     model=backend.initial(config) if job['method']=='initial' else backend.train(job,branch_config,folder,resume=resume)
                     prior['model']=model
                     state['completed'][key]=prior

@@ -8,7 +8,12 @@ ROOT = "https://opencode.ai/inference/go"
 KEY_ENV = "OPENCODE_API_KEY"
 
 def enabled(config):
-    return (config.get("runtime") or {}).get("api_provider") == "opencode_go"
+    """Provider transport is resolved from the separated API service policy."""
+    try:
+        from . import api_config
+        return api_config.resolve_service_profile(config)["provider"] == "opencode_go"
+    except Exception:
+        return False
 
 def apply_profile(config):
     config = copy.deepcopy(config)
@@ -33,16 +38,21 @@ def session_id(path):
 def resolve_catalog(config, output, *, fetch=None):
     """Read-only catalog lookup. Missing model/rates blocks before paid inference."""
     if not enabled(config): return config
+    from . import api_config
     from .offline import require_network_allowed
     if fetch is None: require_network_allowed("OpenCode Go model catalog")
-    key = os.environ.get(KEY_ENV)
-    if not key: raise BaselineError(Codes.BLOCKED_RESOURCE, "OpenCode Go key is missing", key_env=KEY_ENV)
+    resolved = api_config.resolve_service_profile(config)
+    key_candidates = resolved.get("api_key_env_candidates") or [KEY_ENV]
+    key_name, key = next(((name, os.environ.get(name)) for name in key_candidates
+                          if os.environ.get(name)), (KEY_ENV, None))
+    if not key: raise BaselineError(Codes.BLOCKED_RESOURCE, "OpenCode Go key is missing", key_env=key_name)
     sid=session_id(output)
     receipt_path=Path(output)/"go-catalog-receipt.json"
     if not receipt_path.exists() and (Path(output)/"api-ledger.jsonl").exists():
         raise BaselineError(Codes.INTEGRITY,"Use a fresh Go output directory; existing API ledger has no Go binding")
+    catalog_url = resolved["base_url"].rstrip("/") + "/models"
     if fetch is None:
-        req=urllib.request.Request(ROOT+"/v1/models", headers={**headers(sid), "Authorization":"Bearer "+key})
+        req=urllib.request.Request(catalog_url, headers={**headers(sid), "Authorization":"Bearer "+key})
         try:
             with urllib.request.urlopen(req, timeout=30) as response: catalog=json.load(response)
         except Exception as exc:
@@ -50,9 +60,18 @@ def resolve_catalog(config, output, *, fetch=None):
     else: catalog=fetch()
     models={row["id"]:row for row in catalog.get("data", []) if isinstance(row,dict) and "id" in row}
     auto=config["methods"]["autoselection_k"]; claude=config["methods"]["claude_code_fixed_pool"]
-    for mid in (auto["controller_model_id"],claude["model_id"]):
+    methods=config.get("methods") or {}
+    experiment=config.get("experiment") or {}
+    deferred=set(experiment.get("deferred_methods") or ()) | set(config.get("deferred_methods") or ())
+    claude_required=("claude_code_fixed_pool" in (methods.get("enabled") or [])
+                     and "claude_code_fixed_pool" not in deferred)
+    auto_model = resolved["model_id"]
+    required_models=[auto_model]
+    if claude_required:
+        required_models.append(claude["model_id"])
+    for mid in required_models:
         if mid not in models: raise BaselineError(Codes.BLOCKED_RESOURCE,"Go model unavailable; no substitution",model=mid)
-    model=models[auto["controller_model_id"]]
+    model=models[auto_model]
     cost=model.get("cost") or {}
     multipliers = cost.get("multipliers") or []
     if not isinstance(multipliers, list) or any(
@@ -79,12 +98,16 @@ def resolve_catalog(config, output, *, fetch=None):
                  source=ROOT+"/v1/models",status="catalog_estimate_not_cash_charge")
     if receipt_path.exists():
         previous=json.loads(receipt_path.read_text(encoding="utf-8"))
-        if previous.get("models") != [auto["controller_model_id"],claude["model_id"]]:
+        if previous.get("models") != required_models:
             raise BaselineError(Codes.INTEGRITY,"Go resume model identities changed; use a fresh output directory")
+    auto = config["methods"]["autoselection_k"]
     auto["pricing"]=rates
+    auto["resolved_model_id"] = auto_model
+    auto["resolved_base_url"] = resolved["base_url"]
     from .common import write_json
     write_json(Path(output)/"go-catalog-receipt.json",{"provider":"opencode_go","session_id":sid,
-        "models":[auto["controller_model_id"],claude["model_id"]],"pricing":rates,
+        "models":required_models,"pricing":rates,
+        "api_policy_path": resolved["policy_path"],
         "billing_basis":"subscription allowance; cash charge unknown; disable Extra Usage in Console"})
     return config
 

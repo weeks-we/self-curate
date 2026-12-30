@@ -1,0 +1,46 @@
+{
+  "schema": "ordinary-guided-forms-config-v1",
+  "version": "knowledge_forms_v1",
+  "interaction_protocol": "guided-knowledge-forms-v1",
+  "guided_step_schema": "guided-form-step-v1",
+  "enabled": true,
+  "resource": {
+    "path": "src/self_curate/resources/teacher_prompts.en.json",
+    "file_sha256": "bbec9478b0d835465013a00a0bc748827d04dadfdb38814faaaa19240fa8ee54",
+    "content_sha256": "b9359928008bef6271bcd8c4a885b9b0d894b7889569fae8ca2bf215040e0c89"
+  },
+  "explicit_enable": {
+    "config_block": "guided_forms={enabled:true,protocol:guided-knowledge-forms-v1,knowledge_forms_version:knowledge_forms_v1,domain:<coding|math|if>}",
+    "environment": "SELF_CURATE_GUIDED_FORMS=1",
+    "fail_closed": "new-protocol work without explicit config/env raises; never falls back to legacy/unguided"
+  },
+  "profiles": {
+    "qwen3_4b": {
+      "full_config": "configs/ordinary/exp003_knowledge_forms_qwen3_4b.json",
+      "lora_single_config": "configs/ordinary/exp003_knowledge_forms_qwen3_4b_lora_lab24.json",
+      "lora_dual_config": "configs/ordinary/exp003_knowledge_forms_qwen3_4b_lora_dual4090.json",
+      "model_profile": "qwen3_4b"
+    },
+    "llama8b": {
+      "full_config": "configs/ordinary/exp003_knowledge_forms_llama8b.json",
+      "model_profile": "llama8b"
+    },
+    "mistral7b": {
+      "full_config": "configs/ordinary/exp003_knowledge_forms_mistral7b.json",
+      "model_profile": "mistral7b"
+    }
+  },
+  "formal_config": "configs/ordinary/exp002_formal_knowledge_forms.json",
+  "acceptance_config": "configs/ordinary/guided_acceptance_knowledge_forms.json",
+  "commands": {
+    "asset_args_note": "exp003_bundle make refuses to invent a 10% quota: supply the frozen server assets named by <...>; configs/domain/guided_forms are explicit. The formal_plan dataset must be registered with explicit domain/pool metadata in the selected formal config or supplied via a prepared config copy; the frozen knowledge-forms config deliberately leaves dataset_registry empty.",
+    "bundle_qwen3_4b": "python -m self_curate.experiments.ordinary.exp003_bundle make --config configs/ordinary/exp003_knowledge_forms_qwen3_4b.json --output <new_bundle_dir> --model-key qwen3_4b --model-family qwen3 --domain if --revision 1cfa9a7208912126459214e8b04321603b3df60c --world-size 4 --gpu-uuid <gpu_uuid_0> --gpu-uuid <gpu_uuid_1> --gpu-uuid <gpu_uuid_2> --gpu-uuid <gpu_uuid_3> --pool <frozen_pool_dir> --program <initial_program.json> --bindings <bindings.json> --model-path <local_model_dir> --tokenizer <tokenizer_dir> --site-module <site_module.py> --role-endpoint <vllm_url> --role-model-id <served_name> --role-identity-check <module:function>",
+    "bundle_llama8b": "python -m self_curate.experiments.ordinary.exp003_bundle make --config configs/ordinary/exp003_knowledge_forms_llama8b.json --output <new_bundle_dir> --model-key llama8b --model-family llama3 --domain if --revision 0e9e39f249a16976918f6564b8830bc894c89659 --world-size 4 --gpu-uuid <gpu_uuid_0> --gpu-uuid <gpu_uuid_1> --gpu-uuid <gpu_uuid_2> --gpu-uuid <gpu_uuid_3> --pool <frozen_pool_dir> --program <initial_program.json> --bindings <bindings.json> --model-path <local_model_dir> --tokenizer <tokenizer_dir> --site-module <site_module.py> --role-endpoint <vllm_url> --role-model-id <served_name> --role-identity-check <module:function>",
+    "bundle_mistral7b": "python -m self_curate.experiments.ordinary.exp003_bundle make --config configs/ordinary/exp003_knowledge_forms_mistral7b.json --output <new_bundle_dir> --model-key mistral7b --model-family mistral --domain if --revision c170c708c41dac9275d15a8fff4eca08d52bab71 --world-size 4 --gpu-uuid <gpu_uuid_0> --gpu-uuid <gpu_uuid_1> --gpu-uuid <gpu_uuid_2> --gpu-uuid <gpu_uuid_3> --pool <frozen_pool_dir> --program <initial_program.json> --bindings <bindings.json> --model-path <local_model_dir> --tokenizer <tokenizer_dir> --site-module <site_module.py> --role-endpoint <vllm_url> --role-model-id <served_name> --role-identity-check <module:function>",
+    "lora_single_qwen3_4b": "python -m self_curate.experiments.ordinary.exp003_bundle make --config configs/ordinary/exp003_knowledge_forms_qwen3_4b_lora_lab24.json --output <new_bundle_dir> --model-key qwen3_4b --model-family qwen3 --domain if --revision 1cfa9a7208912126459214e8b04321603b3df60c --world-size 1 --gpu-uuid <gpu_uuid_0> --initial-adapter <initial_adapter_dir> --initial-adapter-hash <initial_adapter_hash> --scoring-model-ref <accepted_model_hash> --scoring-adam-receipt <imported_scoring_asset.json> --scoring-adam-identity <adam_model_identity> --scoring-coordinates <coordinates_json> --scoring-parameter-order <parameter_name> --scoring-step 1 --pool <frozen_pool_dir> --program <initial_program.json> --bindings <bindings.json> --model-path <local_model_dir> --tokenizer <tokenizer_dir> --site-module <site_module.py> --role-endpoint <vllm_url> --role-model-id <served_name> --role-identity-check <module:function>",
+    "lora_dual_qwen3_4b": "python -m self_curate.experiments.ordinary.exp003_bundle make --config configs/ordinary/exp003_knowledge_forms_qwen3_4b_lora_dual4090.json --output <new_bundle_dir> --model-key qwen3_4b --model-family qwen3 --domain if --revision 1cfa9a7208912126459214e8b04321603b3df60c --role-gpu-uuid <role_gpu_uuid> --compute-gpu-uuid <compute_gpu_uuid> --initial-adapter <initial_adapter_dir> --initial-adapter-hash <initial_adapter_hash> --scoring-model-ref <accepted_model_hash> --scoring-adam-receipt <imported_scoring_asset.json> --scoring-adam-identity <adam_model_identity> --scoring-coordinates <coordinates_json> --scoring-parameter-order <parameter_name> --scoring-step 1 --pool <frozen_pool_dir> --program <initial_program.json> --bindings <bindings.json> --model-path <local_model_dir> --tokenizer <tokenizer_dir> --site-module <site_module.py> --role-endpoint <vllm_url> --role-model-id <served_name> --role-identity-check <module:function>",
+    "formal_preview": "python -m self_curate.experiments.ordinary.exp002_formal preview --config configs/ordinary/exp002_formal_knowledge_forms.json --out <new_preview_dir>",
+    "formal_plan": "python -m self_curate.experiments.ordinary.exp002_formal plan --config configs/ordinary/exp002_formal_knowledge_forms.json --out <new_plan_dir> --approved --dataset <registered_dataset_name>=<pool_dir> --subset-epochs 1 --selection-fraction 0.1 --models <model> --variants <variant> --learning-rates 5e-6",
+    "guided_acceptance": "python scripts/ordinary/guided_role_acceptance.py --config configs/ordinary/guided_acceptance_knowledge_forms.json --env-file <server_env_file> --output <fresh_accept_dir>"
+  }
+}

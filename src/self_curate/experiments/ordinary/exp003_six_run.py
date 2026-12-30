@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 
 from self_curate.experiments.ordinary.common import digest, read, write
@@ -19,6 +20,10 @@ FAMILIES = {"qwen3_4b": "qwen3", "llama8b": "llama3", "mistral7b": "mistral"}
 PROFILE_VALUES = {
     "lora": {"nice_rollouts": 1, "max_length": 2048,
              "dev_per_skill": 20, "resources": {"gpus": 1, "gpu_memory_gb": 48}},
+    "lora_lab24": {"nice_rollouts": 1, "max_length": 2048,
+                   "dev_per_skill": 20, "resources": {"gpus": 1, "gpu_memory_gb": 24}},
+    "lora_dual4090": {"nice_rollouts": 1, "max_length": 2048,
+                      "dev_per_skill": 20, "resources": {"gpus": 2, "gpu_memory_gb": 24}},
     "full": {"nice_rollouts": 4, "max_length": 8192, "dev_per_skill": 20,
              "resources": {"gpus": 4, "gpu_memory_gb": 80,
                            "optional_gpus": 8}},
@@ -27,35 +32,61 @@ PROFILES = {
     "lora": "configs/ordinary/exp003_framework_lora_smoke.json",
     "full": "configs/ordinary/exp003_framework_full_smoke.json",
 }
+OPTIONAL_PROFILES = {
+    "lora_lab24": os.environ.get(
+        "LAB24_CONFIG",
+        "configs/ordinary/exp003_knowledge_forms_qwen3_4b_lora_lab24.json"),
+    "lora_dual4090": os.environ.get(
+        "DUAL4090_CONFIG",
+        "configs/ordinary/exp003_knowledge_forms_qwen3_4b_lora_dual4090.json"),
+}
+LEGACY_PROFILE_CONFIGS = {
+    "lora_lab24": "configs/ordinary/exp003_framework_lora_lab24.json",
+    "lora_dual4090": "configs/ordinary/exp003_framework_lora_dual4090.json",
+}
+ALL_PROFILES = {**PROFILES, **OPTIONAL_PROFILES}
+
+
+def profile_parameterization(profile):
+    return "full" if profile == "full" else "lora"
 SCHEMA = "framework-six-run-plan-v1"
 
 
-def expand(models=None, profiles=None, root="runs/framework-six-run", *, full_gpus=4):
+def expand(models=None, profiles=None, root="runs/framework-six-run", *, full_gpus=4,
+           config_overrides=None):
     if full_gpus not in (4, 8):
         raise ValueError("Full training requires a 4- or 8-GPU group")
     models = list(models or MODELS)
     profiles = list(profiles or PROFILES)
     unknown = [m for m in models if m not in MODELS] + [
-        p for p in profiles if p not in PROFILES]
+        p for p in profiles if p not in ALL_PROFILES]
     if unknown:
         raise ValueError("Unknown models/profiles: " + str(unknown))
+    if "lora_lab24" in profiles and any(m != "qwen3_4b" for m in models):
+        raise ValueError("The explicit lora_lab24 profile is only defined for qwen3_4b")
+    if "lora_dual4090" in profiles and any(m != "qwen3_4b" for m in models):
+        raise ValueError("The explicit lora_dual4090 profile is only defined for qwen3_4b")
     root = Path(root)
     entries = []
     for model in models:
         for profile in profiles:
             key = model + "-" + profile
             world = full_gpus if profile == "full" else 1
+            values = PROFILE_VALUES[profile]
+            profile_config = ((config_overrides or {}).get(profile)
+                              or ALL_PROFILES[profile])
             entries.append({
                 "key": key, "model": model, "profile": profile,
                 "family": FAMILIES[model],
                 "repo": MODELS[model]["repo"], "revision": MODELS[model]["revision"],
-                "config": str(Path(PROFILES[profile]).resolve()),
+                "config": str(Path(profile_config).resolve()),
                 "bundle_dir": str((root / key / "bundle").resolve()),
                 "run_dir": str((root / key / "run").resolve()),
                 "protocol": "skill_conditioned_v1",
                 "history_protocol": "structured_round_v1",
-                **PROFILE_VALUES[profile],
-                "resources": {"gpus": world, "gpu_memory_gb": 80 if profile == "full" else 48},
+                **values,
+                "resources": {"gpus": (2 if profile == "lora_dual4090" else world),
+                              "gpu_memory_gb": values["resources"]["gpu_memory_gb"]},
                 "training_batch": {"world_size": world, "micro_batch_size": 1,
                                    "gradient_accumulation_steps": 32 // world,
                                    "global_batch_size": 32},
@@ -92,11 +123,35 @@ def execute(plan_path, *, bundle_root, resume=False, models=None, profiles=None)
         if not bundle.is_file():
             raise FileNotFoundError("Missing bundle for " + entry["key"] + ": " + str(bundle))
         spec = read(bundle)
+        plan_config_path = Path(entry.get("config") or "")
+        if plan_config_path.is_file():
+            from self_curate.agents.knowledge_forms import guided_block_from_config
+            plan_config = read(plan_config_path)
+            expected_guided = guided_block_from_config(plan_config)
+            bundle_guided = (guided_block_from_config(spec)
+                             or guided_block_from_config(
+                                 {"guided_forms": (spec.get("config") or {}).get(
+                                     "guided_forms")}
+                                 if isinstance(spec.get("config"), dict) else {}))
+            if expected_guided and expected_guided.get("enabled"):
+                if not bundle_guided or not bundle_guided.get("enabled"):
+                    raise ValueError(
+                        "Guided six-run plan cannot execute a legacy/unguided bundle: "
+                        + entry["key"])
+                if bundle_guided.get("protocol") != expected_guided.get("protocol") or \
+                        bundle_guided.get("knowledge_forms_version") != expected_guided.get(
+                            "knowledge_forms_version"):
+                    raise ValueError("Bundle guided protocol differs from plan config: "
+                                     + entry["key"])
+            elif bundle_guided and bundle_guided.get("enabled"):
+                raise ValueError("Legacy six-run plan cannot execute a guided bundle: "
+                                 + entry["key"])
         if "training_batch" in entry:
             cfg = spec["config"]
             if isinstance(cfg, str):
                 cfg = read(cfg)
-            if (cfg["model"] != entry["model"] or spec["parameterization"] != entry["profile"]
+            if (cfg["model"] != entry["model"]
+                    or spec["parameterization"] != profile_parameterization(entry["profile"])
                     or (not spec.get("test_profile") and any(
                         cfg["training"].get(k) != v for k, v in entry["training_batch"].items()))):
                 raise ValueError("Bundle model/profile/training geometry differs from plan: " + entry["key"])
@@ -141,20 +196,32 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("plan")
     p.add_argument("--models", action="append", choices=tuple(MODELS))
-    p.add_argument("--profiles", action="append", choices=tuple(PROFILES))
+    p.add_argument("--profiles", action="append", choices=tuple(ALL_PROFILES))
     p.add_argument("--full-gpus", type=int, choices=(4, 8), default=4)
     p.add_argument("--root", default="runs/framework-six-run")
+    p.add_argument("--config", action="append", default=[],
+                   metavar="PROFILE=PATH",
+                   help="Explicit config path override for one profile (repeatable)")
     p = sub.add_parser("run")
     p.add_argument("--plan", required=True)
     p.add_argument("--bundle-root", required=True)
     p.add_argument("--models", action="append", choices=tuple(MODELS))
-    p.add_argument("--profiles", action="append", choices=tuple(PROFILES))
+    p.add_argument("--profiles", action="append", choices=tuple(ALL_PROFILES))
     p.add_argument("--resume", action="store_true")
     p = sub.add_parser("validate")
     p.add_argument("--plan", required=True)
     args = parser.parse_args(argv)
     if args.command == "plan":
-        value = expand(args.models, args.profiles, args.root, full_gpus=args.full_gpus)
+        overrides = {}
+        for item in args.config:
+            if "=" not in item:
+                raise SystemExit("--config must be PROFILE=PATH")
+            profile_name, path_value = item.split("=", 1)
+            if profile_name not in ALL_PROFILES:
+                raise SystemExit("Unknown profile in --config: " + profile_name)
+            overrides[profile_name] = path_value
+        value = expand(args.models, args.profiles, args.root,
+                       full_gpus=args.full_gpus, config_overrides=overrides)
         print(json.dumps({"entries": [e["key"] for e in value["entries"]],
                           "plan": str(Path(args.root) / "plan.json")}))
     elif args.command == "validate":

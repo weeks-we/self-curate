@@ -31,6 +31,60 @@ def checkpoint_digest(path):
     return digest({str(file.relative_to(root)).replace("\\", "/"): sha256_file(file) for file in files})
 
 
+def _partial_identity(cache, key, sample_id, extra=None):
+    return digest({"schema": "gradient-feature-part-v1",
+                   "cache_identity_hash": cache.identity_hash,
+                   "parent_key": key, "sample_id": sample_id,
+                   "extra": extra or {}})
+
+
+def _read_partial(cache, key, sample_id, expected_dimension, extra=None):
+    """Read a content-bound per-sample projected vector if complete and valid."""
+    import numpy as np
+    from pathlib import Path
+    from ..common import read_json, sha256_file
+    ident = _partial_identity(cache, key, sample_id, extra)
+    folder = Path(cache.root) / "partial" / ident[:2] / ident
+    meta_path, vec_path = folder / "meta.json", folder / "vector.npy"
+    if not (meta_path.is_file() and vec_path.is_file()):
+        return None
+    try:
+        meta = read_json(meta_path)
+        if meta.get("schema") != "gradient-feature-part-v1" or meta.get("identity") != ident:
+            return None
+        if meta.get("part_hash") != digest({k: v for k, v in meta.items() if k != "part_hash"}):
+            return None
+        if sha256_file(vec_path) != meta.get("vector_sha256"):
+            return None
+        vector = np.load(vec_path)
+        if vector.shape != (int(expected_dimension),) or str(vector.dtype) != "float32":
+            return None
+        return vector, meta
+    except Exception:
+        return None
+
+
+def _write_partial(cache, key, sample_id, vector, *, valid_tokens=0, extra=None, info=None):
+    import numpy as np
+    from pathlib import Path
+    from ..common import write_json, sha256_file
+    ident = _partial_identity(cache, key, sample_id, extra)
+    folder = Path(cache.root) / "partial" / ident[:2] / ident
+    folder.mkdir(parents=True, exist_ok=True)
+    vec_path = folder / "vector.npy"
+    if vec_path.exists():
+        return
+    arr = np.asarray(vector, dtype=np.float32)
+    np.save(vec_path, arr)
+    meta = {"schema": "gradient-feature-part-v1", "identity": ident,
+            "cache_identity_hash": cache.identity_hash, "parent_key": key,
+            "sample_id": sample_id, "shape": list(arr.shape),
+            "vector_sha256": sha256_file(vec_path),
+            "valid_tokens": int(valid_tokens), "info": info or {}, "complete": True}
+    meta["part_hash"] = digest(meta)
+    write_json(folder / "meta.json", meta)
+
+
 def _forward_loss(model, batch, tor):
     labels = batch["labels"]
     outputs = model(input_ids=batch["input_ids"], attention_mask=batch["attention_mask"])
@@ -81,11 +135,8 @@ def collect_train_features(
     shard=(0, 1),
     ledger=None,
 ):
-    """Write one feature matrix per warmup checkpoint.
-
-    ``records`` maps sample_id -> raw record (from the pool file, ID-keyed).
-    Returns {checkpoint_name: (key, ids)}.
-    """
+    """Write one feature matrix per warmup checkpoint with per-sample resume."""
+    import numpy as np
     import torch as tor
 
     rank, world = shard
@@ -96,33 +147,59 @@ def collect_train_features(
     for checkpoint in checkpoints:
         name = Path(checkpoint).name
         checkpoint_hash = checkpoint_digest(checkpoint)
-        moments = (
-            load_optimizer_moments(checkpoint, parameters, device=device) if adam else None
-        )
+        parent_key = cache.key(role="train", checkpoint=name, extra={"checkpoint_hash": checkpoint_hash})
+        if cache.exists(parent_key):
+            matrix, meta = cache.read(parent_key, expected_ids=ids)
+            outputs[name] = (parent_key, list(ids))
+            if ledger is not None:
+                ledger.append("train_gradient", cache_hit=True, rows_reused=len(ids),
+                              checkpoint=name, note="aggregate feature cache hit")
+            continue
+        moments = (load_optimizer_moments(checkpoint, parameters, device=device) if adam else None)
         rows, kept = [], []
+        reused_parts = 0
+        computed_parts = 0
         for sample_id in ids:
+            cached = _read_partial(cache, parent_key, sample_id, sketch.dimension) if hasattr(sketch, "dimension") else None
+            if cached is None:
+                # try against projected dimension from projector identity
+                dimension = int(getattr(sketch, "dimension", getattr(sketch, "projection_dim", 0)) or 0)
+                cached = _read_partial(cache, parent_key, sample_id, dimension) if dimension else None
+            if cached is not None:
+                projected, part_meta = cached
+                rows.append(projected)
+                kept.append(sample_id)
+                reused_parts += 1
+                if ledger is not None:
+                    ledger.append("train_gradient", response_tokens=int(part_meta.get("valid_tokens", 0)),
+                                  candidate_unique_ids=0, checkpoint=name, cache_hit=True)
+                continue
             batch = tensorize(encode(records[sample_id]), device)
             projected, valid = _direction_for_sample(
                 model, batch, parameters, moments, sketch, tor, adam=adam
             )
-            rows.append(projected.detach().float().cpu().numpy())
+            vector = projected.detach().float().cpu().numpy()
+            _write_partial(cache, parent_key, sample_id, vector, valid_tokens=valid)
+            rows.append(vector)
             kept.append(sample_id)
+            computed_parts += 1
             if ledger is not None:
                 ledger.append(
                     "train_gradient",
                     response_tokens=valid,
                     candidate_unique_ids=1,
                     checkpoint=name,
+                    cache_hit=False,
                 )
-        import numpy as np
-
         matrix = np.stack(rows)
-        key = cache.key(role="train", checkpoint=name, extra={"checkpoint_hash": checkpoint_hash})
+        key = parent_key
         cache.write(
             key,
             ids=kept,
             matrix=matrix,
-            meta={"checkpoint": name, "checkpoint_hash": checkpoint_hash, "gradient_type": "adam" if adam else "sgd", "rows": len(kept)},
+            meta={"checkpoint": name, "checkpoint_hash": checkpoint_hash,
+                  "gradient_type": "adam" if adam else "sgd", "rows": len(kept),
+                  "partial_reused_rows": reused_parts, "partial_computed_rows": computed_parts},
         )
         outputs[name] = (key, kept)
     return outputs
@@ -142,11 +219,8 @@ def collect_dev_features(
     groups=None,
     ledger=None,
 ):
-    """Reference-answer gradients for LESS target groups.
-
-    ``tasks`` is a list of dicts: {"sample_id", "group", "record"}.
-    ``encode(record)`` produces input_ids/labels/attention_mask.
-    """
+    """Reference-answer gradients for LESS target groups with per-task resume."""
+    import numpy as np
     import torch as tor
 
     outputs = {}
@@ -160,24 +234,51 @@ def collect_dev_features(
         )
         by_group = {}
         for task in tasks:
-            batch = tensorize(encode(task["record"]), device)
-            projected, valid = _direction_for_sample(
-                model, batch, parameters, moments, sketch, tor, adam=adam
-            )
-            by_group.setdefault(task.get("group") or "all", []).append(
-                projected.detach().float().cpu().numpy()
-            )
-            if ledger is not None:
-                ledger.append("train_gradient", response_tokens=valid, candidate_unique_ids=1, checkpoint=name, role="dev")
-        import numpy as np
-
-        for group, rows in sorted(by_group.items()):
-            key = cache.key(role="dev", checkpoint=name, extra={"group": group, "checkpoint_hash": checkpoint_hash})
+            group = task.get("group") or "all"
+            by_group.setdefault(group, [])
+        for group in sorted(by_group):
+            group_tasks = [t for t in tasks if (t.get("group") or "all") == group]
+            group_ids = [t["sample_id"] for t in group_tasks]
+            parent_key = cache.key(role="dev", checkpoint=name,
+                                   extra={"group": group, "checkpoint_hash": checkpoint_hash})
+            if cache.exists(parent_key):
+                cache.read(parent_key, expected_ids=group_ids)
+                outputs.setdefault(name, {})[group] = parent_key
+                if ledger is not None:
+                    ledger.append("train_gradient", candidate_unique_ids=0, checkpoint=name,
+                                  role="dev", cache_hit=True)
+                continue
+            rows = []
+            reused_parts = 0
+            for task in group_tasks:
+                cached = _read_partial(cache, parent_key, task["sample_id"],
+                                       int(getattr(sketch, "dimension", 0) or 0), extra={"group": group})
+                if cached is not None:
+                    vector, part_meta = cached
+                    rows.append(vector)
+                    reused_parts += 1
+                    if ledger is not None:
+                        ledger.append("train_gradient", response_tokens=int(part_meta.get("valid_tokens", 0)),
+                                      candidate_unique_ids=0, checkpoint=name, role="dev", cache_hit=True)
+                    continue
+                batch = tensorize(encode(task["record"]), device)
+                projected, valid = _direction_for_sample(
+                    model, batch, parameters, moments, sketch, tor, adam=adam
+                )
+                vector = projected.detach().float().cpu().numpy()
+                _write_partial(cache, parent_key, task["sample_id"], vector,
+                               valid_tokens=valid, extra={"group": group})
+                rows.append(vector)
+                if ledger is not None:
+                    ledger.append("train_gradient", response_tokens=valid,
+                                  candidate_unique_ids=1, checkpoint=name, role="dev", cache_hit=False)
+            key = parent_key
             cache.write(
                 key,
-                ids=[task["sample_id"] for task in tasks if (task.get("group") or "all") == group],
+                ids=group_ids,
                 matrix=np.stack(rows),
-                meta={"checkpoint": name, "group": group, "checkpoint_hash": checkpoint_hash, "gradient_type": "adam" if adam else "sgd"},
+                meta={"checkpoint": name, "group": group, "checkpoint_hash": checkpoint_hash,
+                      "gradient_type": "adam" if adam else "sgd", "partial_reused_rows": reused_parts},
             )
             outputs.setdefault(name, {})[group] = key
     return outputs

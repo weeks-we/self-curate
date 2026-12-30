@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+from contextlib import contextmanager
 import sys
 from pathlib import Path
 
@@ -24,7 +25,7 @@ import numpy as np
 from . import config as config_module
 from . import registry
 from .budget import Ledger, StepStopper, TokenStopper
-from .common import digest, read_json, sha256_file, summarize_numbers, write_json, write_jsonl
+from .common import digest, read_json, read_jsonl, sha256_file, summarize_numbers, write_json, write_jsonl
 from .contracts import Counts, SelectionReceipt
 from .data import PoolView, development_split
 from .errors import BaselineError, Codes
@@ -243,7 +244,29 @@ def _selector(method, config, pool, args):
     if method == "random_static":
         return registry.build("random_static", seed=config["experiment"]["seeds"][0])
     if method == "length":
-        return registry.build("length")
+        from .length_identity import load_length_asset
+        asset_path = getattr(args, "length_asset", None)
+        if not asset_path:
+            raise BaselineError(
+                Codes.BLOCKED_RESOURCE,
+                "Length requires --length-asset verified for the target model, revision, "
+                "tokenizer files and template; raw pool answer_tokens is not proof",
+            )
+        primary = config["experiment"].get("primary_model")
+        model = (config.get("models") or {}).get(primary) or {}
+        target_meta = {
+            "hf": model.get("model_id") or model.get("hf"),
+            "revision": model.get("revision"),
+            "family": model.get("family"),
+        }
+        loaded = load_length_asset(
+            asset_path, pool, target_model_key=primary, target_meta=target_meta,
+            allow_synthetic=not bool((config.get("approvals") or {}).get("approved")),
+        )
+        return registry.build(
+            "length", length_values=loaded["rows_by_id"],
+            length_identity=loaded["binding"],
+        )
     if method == "ppl_static":
         if not args.nll_cache:
             raise BaselineError(Codes.BLOCKED_RESOURCE, "ppl_static needs --nll-cache")
@@ -290,31 +313,72 @@ def _selector(method, config, pool, args):
             )
         payload = _load_feature_manifest(args.features_manifest, pool, method=method, config=config,
                                          expected_model_hash=getattr(args, "expected_model_hash", None))
+        configured_checkpoints = block.get("checkpoints")
+        if configured_checkpoints is not None and list(configured_checkpoints) != list(payload["checkpoints"]):
+            raise BaselineError(
+                Codes.STALE_CACHE,
+                "Configured checkpoints differ from the feature manifest",
+                method=method,
+                configured=list(configured_checkpoints),
+                manifest=list(payload["checkpoints"]),
+            )
+        manifest = payload["manifest"]
+        summary = {
+            "features_id": manifest.get("features_id"),
+            "identity_hash": manifest.get("identity_hash"),
+            "training_identity_hash": manifest.get("training_identity_hash"),
+            "manifest_sha256": sha256_file(args.features_manifest),
+            "checkpoints": list(payload["checkpoints"]),
+            "checkpoint_hashes": manifest.get("checkpoint_hashes"),
+            "weights": payload.get("weights"),
+            "average_learning_rates": payload.get("average_learning_rates"),
+            "weight_rule": payload.get("weight_rule"),
+            "dev_task_sha256": manifest.get("dev_task_sha256"),
+            "sign_check_receipt_sha256": manifest.get("sign_check_receipt_sha256"),
+            "policy_variant": payload.get("policy_variant"),
+            "do_normalize": payload.get("do_normalize"),
+            "mc_samples": payload.get("mc_samples"),
+            "reward": manifest.get("reward"),
+        }
         if method == "less":
-            return registry.build(
+            selector = registry.build(
                 "less",
                 training_features=payload["training"],
                 dev_features=payload["dev"],
                 checkpoints=payload["checkpoints"],
-                checkpoint_weights=payload["manifest"].get("weights"),
-                average_learning_rates=payload["manifest"].get("average_learning_rates"),
+                checkpoint_weights=manifest.get("weights"),
+                average_learning_rates=manifest.get("average_learning_rates"),
                 weight_rule=payload["weight_rule"],
                 gradient_type=payload["gradient_type"],
                 feature_normalization=payload["normalization"],
                 feature_meta=payload["meta"],
                 aggregation=block.get("aggregation", "mean_then_max"),
             )
+        else:
+            selector = registry.build(
+                "nice",
+                training_features=payload["training"],
+                dev_features=payload["dev"],
+                checkpoints=payload["checkpoints"],
+                checkpoint_weights=payload["weights"],
+                reward_diagnostics=payload["reward_diagnostics"] or {},
+                policy_variant=payload["policy_variant"],
+                do_normalize=payload["do_normalize"],
+                mc_samples=payload["mc_samples"],
+                sign_check=payload["sign_check"],
+            )
+        selector._feature_manifest_identity = summary
+        return selector
+    if method == "gip_sc":
+        vector_manifest = getattr(args, "vector_manifest", None)
+        if not vector_manifest:
+            raise BaselineError(
+                Codes.BLOCKED_RESOURCE,
+                "gip_sc needs --vector-manifest produced by gip-vectors; selection is a CPU consumer and never loads the encoder",
+            )
         return registry.build(
-            "nice",
-            training_features=payload["training"],
-            dev_features=payload["dev"],
-            checkpoints=payload["checkpoints"],
-            checkpoint_weights=payload["weights"],
-            reward_diagnostics=payload["reward_diagnostics"] or {},
-            policy_variant=payload["policy_variant"],
-            do_normalize=payload["do_normalize"],
-            mc_samples=payload["mc_samples"],
-            sign_check=payload["sign_check"],
+            "gip_sc", vector_manifest=vector_manifest, method_config=block,
+            formal=bool(config.get("approvals", {}).get("approved")),
         )
     if method == "autoselection_k":
         if not getattr(args, "mock", False):
@@ -412,6 +476,16 @@ def _load_autoselection_features(config, pool, *, features_manifest=None, featur
                     "Approved model-dependent features need the system-held model hash",
                     features=dependent,
                 )
+        from .autoselection.sae import validate_feature_manifest_sae
+        method_cfg = (config.get("methods") or {}).get("autoselection_k") or {}
+        model_meta = (config.get("models") or {}).get(primary) or {}
+        sae_identity = (method_cfg.get("sae_identity") or
+                        (config.get("runtime") or {}).get("sae_identity"))
+        validate_feature_manifest_sae(
+            payload, pool, identity=sae_identity,
+            target_model_id=model_meta.get("model_id"), target_revision=model_meta.get("revision"),
+            formal=approved,
+        )
         return payload
     if features_path:
         if (config.get("approvals") or {}).get("approved"):
@@ -419,7 +493,12 @@ def _load_autoselection_features(config, pool, *, features_manifest=None, featur
                 Codes.BLOCKED_RESOURCE,
                 "Approved AutoSelection accepts only the versioned feature manifest",
             )
-        return read_json(features_path)
+        payload = read_json(features_path)
+        # Test-only manifests may still carry SAE/MONA blocks; validate shape
+        # but explicitly allow synthetic fixtures outside the formal gate.
+        from .autoselection.sae import validate_feature_manifest_sae
+        validate_feature_manifest_sae(payload, pool, formal=False)
+        return payload
     raise BaselineError(
         Codes.BLOCKED_RESOURCE,
         "AutoSelection needs --features-manifest; a bare feature dictionary is test-only",
@@ -441,6 +520,9 @@ def cmd_autoselection_run(args):
     config_module.require_resolved(config, method="autoselection_k")
     if not config["approvals"]["approved"]:
         raise BaselineError(Codes.BLOCKED_RESOURCE, "Formal AutoSelection needs an approved config")
+    # Provider/model/terms policy is separate from method algorithm and budget
+    # ledger. Unapproved provider use blocks before catalog lookup or any paid call.
+    api_config.assert_usage_approved(config, action="autoselection")
     if config["approvals"]["approved"] and os.environ.get("SELF_CURATE_OFFLINE_OPENAI") == "1":
         raise BaselineError(Codes.BLOCKED_RESOURCE, "The offline OpenAI shim is test-only and cannot enter the formal AutoSelection entry")
     pool = PoolView.load(args.pool)
@@ -469,6 +551,13 @@ def cmd_autoselection_run(args):
     if opencode_go.enabled(config):
         budget.default_headers = opencode_go.headers(opencode_go.session_id(out))
         budget.provider = "opencode_go"
+    else:
+        budget.provider = api.get("provider") or budget.provider
+        if api.get("headers"):
+            budget.default_headers = dict(api["headers"])
+        if not getattr(budget, "pricing_source", None):
+            budget.pricing_source = (api.get("pricing", {}).get("source")
+                                     or api.get("pricing_source_url"))
     ledger = budget.ledger
     broker_module = importlib.import_module(args.broker_module)
     if not hasattr(broker_module, "build_evaluator"):
@@ -491,21 +580,26 @@ def cmd_autoselection_run(args):
             if line.strip():
                 records.append(json.loads(line))
         agents = importlib.import_module(args.agents_module or "self_curate.baselines.autoselection.agents_factory")
+        api_key, _key_source = api_config.api_key_for(api)
         built = agents.build_agents(
             config=config,
             model_id=model_id,
             base_url=api["base_url"],
-            api_key=os.environ.get(api["api_key_env"]),
+            api_key=api_key,
             budget=budget,
         )
         guard_formal_autoselection(config, agents=built)
+        model_name = (config.get("experiment") or {}).get("primary_model")
         runner = UpstreamMCTSRunner(
             records=records,
             pool_ids=list(pool.ids),
             pool_fingerprint=pool.fingerprint(),
             output=out,
             features=features,
-            evaluator=BrokerBackedEvaluator(broker=evaluator, EvalResult=upstream["EvalResult"]),
+            evaluator=BrokerBackedEvaluator(
+                broker=evaluator, EvalResult=upstream["EvalResult"],
+                quota=config_module.quotas(config, len(pool))["k"],
+            ),
             action_generator=built.get("action"),
             feedback_llm=built.get("feedback"),
             selection_llm=built.get("selection"),
@@ -515,14 +609,18 @@ def cmd_autoselection_run(args):
             stagnation_patience=stagnation,
             k_exploration=float(args.k_exploration),
             seed=args.seed,
+            model=model_name,
+            domain=pool.domain,
+            config_hash=__import__("self_curate.baselines.common", fromlist=["digest"]).digest(config),
             resume=bool(args.resume),
         )
         result = runner.run()
         _emit(
             {
-                "status": "completed",
+                "status": result.get("status", "completed"),
                 "engine": "upstream_mcts",
                 "evaluated": result["engine"].completed_evaluations,
+                "search_stop": result.get("search_stop"),
                 "selection": result["selection"],
                 "synthetic": result["selection"]["metadata"].get("synthetic", False),
                 "api_ledger": str((out / "api-ledger.jsonl").resolve()),
@@ -534,7 +632,17 @@ def cmd_autoselection_run(args):
     controller_module = importlib.import_module(args.controller_module or "self_curate.baselines.autoselection.openai_controller")
     complete = getattr(controller_module, "complete", None)
     if complete is None and hasattr(controller_module, "build_controller"):
-        complete = controller_module.build_controller(model_id, base_url=api["base_url"])
+        kwargs = {"base_url": api["base_url"], "api_key_env": api["api_key_env_candidates"],
+                  "provider": api.get("provider")}
+        if opencode_go.enabled(config):
+            kwargs.update({
+                "session_id": opencode_go.session_id(out),
+                "thinking_disabled": True,
+                "headers": budget.default_headers,
+            })
+        elif api.get("provider") == "deepseek_official":
+            kwargs.update({"thinking_disabled": True, "headers": budget.default_headers})
+        complete = controller_module.build_controller(model_id, **kwargs)
     if not callable(complete):
         raise BaselineError(Codes.BLOCKED_RESOURCE, "Controller module exposes no complete() callable")
     complete = BudgetedController(complete, budget=budget, model_id=model_id)
@@ -550,12 +658,16 @@ def cmd_autoselection_run(args):
         output=out,
         ledger=ledger,
         resume=bool(args.resume),
+        model=(config.get("experiment") or {}).get("primary_model"),
+        domain=pool.domain,
+        config_hash=__import__("self_curate.baselines.common", fromlist=["digest"]).digest(config),
     )
     result = runner.run()
     _emit(
         {
-            "status": "completed",
+            "status": "completed" if not result.get("search_stop") else "completed_with_search_stop",
             "evaluated": result["search"]["evaluated"],
+            "search_stop": result.get("search_stop"),
             "selection": result["selection"],
             "synthetic": result["search"]["best"].get("synthetic", False),
             "api_ledger": str((out / "api-ledger.jsonl").resolve()),
@@ -572,7 +684,7 @@ def cmd_claude_selection(args):
     from .claude_code.launcher import ClaudeCodeAgent
     from .claude_code.prompt_template import render_task
     from .claude_code.workspace import materialize
-    from .reuse import selection_identity
+    from .reuse import pool_tokenization_identity, selection_identity
     from .selection_artifact import publish_selection_artifact
 
     api_config.load_dotenv(args.env_file)
@@ -622,13 +734,25 @@ def cmd_claude_selection(args):
     if not isinstance(ids, list) or len(ids) != k or len(set(ids)) != k or set(ids) - set(pool.ids):
         raise BaselineError(Codes.INFEASIBLE_QUOTA, "Claude selection is not an exact-K pool subset", expected=k,
                             actual=len(ids) if isinstance(ids, list) else None)
+    tokenizer_hashes, template_hash = pool_tokenization_identity(pool)
+    from .common import sha256_text
+
     identity = selection_identity(
         pool_sha256=pool.fingerprint(), selected_ids=ids, quota=k,
         method="claude_code_fixed_pool", algorithm="claude_code_agent",
-        scorer={"model_id": api["model_id"], "cli_version": record.get("cli", {}).get("version")},
-        tokenizer_hashes=tuple(pool.manifest.get("tokenizer_hashes") or ()),
-        template_hash=pool.manifest.get("template_hash"),
-        extra={"selection_scope": "per_dataset_once", "model_dependence": "none"},
+        scorer={"model_id": api["model_id"], "cli_version": record.get("cli", {}).get("version"),
+                "cli_path": api.get("cli_path")},
+        tokenizer_hashes=tokenizer_hashes,
+        template_hash=template_hash,
+        extra={
+            "selection_scope": "per_dataset_once",
+            "model_dependence": "none",
+            "task_sha256": sha256_text(task_text),
+            "include_answers": bool(args.include_answers),
+            "features_sha256": digest(features),
+            "max_reads": int(api["max_reads"]),
+            "max_evaluations": int(api["max_evaluations"] or 0),
+        },
     )
     published = publish_selection_artifact(out / "selection", ids=ids, identity=identity,
                                            method="claude_code_fixed_pool",
@@ -650,6 +774,473 @@ def cmd_claude_selection(args):
     return 0
 
 
+def _gip_selection_identity(pool, ids, quota, method_config, manifest, profile, *, formal=False):
+    from .gip_sc.binding import gip_selection_identity
+    return gip_selection_identity(pool, ids, quota, method_config, manifest, profile, formal=formal)
+
+
+_GIP_OUTER_FILES = (
+    "budget_ledger.jsonl", "deviations.json", "gip-sc-steps.jsonl",
+    "metrics.json", "run_manifest.json", "scores.jsonl",
+    "selected_ids.jsonl", "selection_receipt.json",
+)
+
+
+@contextmanager
+def _selection_process_lock(out):
+    """Cross-process blocking lock; released by the OS on crash."""
+    import time
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    path = out.parent / ("." + out.name + ".selection.lock")
+    stream = path.open("a+b")
+    try:
+        stream.seek(0, os.SEEK_END)
+        if stream.tell() == 0:
+            stream.write(b"0")
+            stream.flush()
+        stream.seek(0)
+        started = time.monotonic()
+        while True:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() - started > 120:
+                    raise BaselineError(Codes.BUDGET_EXHAUSTED,
+                                        "Timed out waiting for selection output lock",
+                                        lock=str(path))
+                time.sleep(0.05)
+        yield
+    finally:
+        try:
+            stream.seek(0)
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+        stream.close()
+
+
+def _verify_gip_steps(out, receipt, ids, quota):
+    steps_path = Path(out) / "gip-sc-steps.jsonl"
+    if not steps_path.is_file():
+        raise BaselineError(Codes.INTEGRITY, "GIP+SC steps file is missing", path=str(steps_path))
+    steps = read_jsonl(steps_path)
+    gip = (receipt.get("artifacts") or {}).get("gip_sc") or {}
+    if len(steps) != quota or len(ids) != quota:
+        raise BaselineError(Codes.INTEGRITY, "GIP+SC steps count does not fill K",
+                            steps=len(steps), k=quota)
+    if [row.get("rank") for row in steps] != list(range(1, quota + 1)):
+        raise BaselineError(Codes.INTEGRITY, "GIP+SC steps ranks are not sequential")
+    if [row.get("data_id") for row in steps] != list(ids):
+        raise BaselineError(Codes.INTEGRITY, "GIP+SC steps order differs from selected IDs")
+    if gip.get("steps_count") != len(steps):
+        raise BaselineError(Codes.INTEGRITY, "GIP+SC receipt steps count differs from steps file")
+    if gip.get("steps_sha256") != digest(steps):
+        raise BaselineError(Codes.INTEGRITY, "GIP+SC steps content hash differs from receipt")
+    if gip.get("steps_file_sha256") != sha256_file(steps_path):
+        raise BaselineError(Codes.INTEGRITY, "GIP+SC steps file hash differs from receipt")
+    if gip.get("ordered_ids_sha256") != digest(ids) or gip.get("selected_set_sha256") != digest(sorted(ids)):
+        raise BaselineError(Codes.INTEGRITY, "GIP+SC receipt ordered/set ID hashes differ from selected IDs")
+    return steps
+
+
+def _validate_gip_output(out, *, pool, block, manifest, quota, profile, formal,
+                         require_complete=True):
+    from .gip_sc.binding import (binding_from_identity, derive_synthetic_from_manifest,
+                                 gip_selection_identity, strict_synthetic, verify_binding)
+    from .reuse import verify_selection_reuse
+    from .selection_artifact import load_selection_artifact
+    out = Path(out)
+    complete = None
+    if require_complete:
+        complete_path = out / "complete.json"
+        if not complete_path.is_file():
+            raise BaselineError(Codes.INTEGRITY, "GIP+SC output has no complete marker", path=str(out))
+        complete = read_json(complete_path)
+        if complete.get("schema") != "baseline-complete-v1" or complete.get("method") != "gip_sc":
+            raise BaselineError(Codes.INTEGRITY, "GIP+SC complete marker is invalid", path=str(out))
+        body = {k: v for k, v in complete.items() if k != "complete_hash"}
+        if complete.get("complete_hash") != digest(body):
+            raise BaselineError(Codes.INTEGRITY, "GIP+SC complete hash changed")
+        if complete.get("selected") != quota:
+            raise BaselineError(Codes.INTEGRITY, "GIP+SC complete selected count differs from K")
+        if list(complete.get("files") or []) != sorted(_GIP_OUTER_FILES):
+            raise BaselineError(Codes.INTEGRITY, "GIP+SC complete file set differs from expected files",
+                                expected=list(sorted(_GIP_OUTER_FILES)), actual=complete.get("files"))
+        file_hashes = complete.get("file_sha256")
+        if not isinstance(file_hashes, dict) or set(file_hashes) != set(_GIP_OUTER_FILES):
+            raise BaselineError(Codes.INTEGRITY, "GIP+SC complete lacks per-file checksums")
+    for name in _GIP_OUTER_FILES:
+        if not (out / name).is_file():
+            raise BaselineError(Codes.INTEGRITY, "GIP+SC output is missing a published file", file=name)
+    actual_outer = sorted(item.name for item in out.iterdir()
+                          if item.is_file() and not item.name.startswith("."))
+    expected_outer = sorted(list(_GIP_OUTER_FILES) + (["complete.json"] if complete else []))
+    if actual_outer != expected_outer:
+        raise BaselineError(Codes.INTEGRITY, "GIP+SC output file set changed",
+                            expected=expected_outer, actual=actual_outer)
+    if complete is not None:
+        for name, expected_sha in complete["file_sha256"].items():
+            if sha256_file(out / name) != expected_sha:
+                raise BaselineError(Codes.INTEGRITY, "GIP+SC published file hash changed", file=name)
+        if sha256_file(out / "run_manifest.json") != complete.get("manifest_sha256"):
+            raise BaselineError(Codes.INTEGRITY, "GIP+SC run manifest hash changed")
+        strict_synthetic(complete.get("synthetic"), field="complete.synthetic")
+    receipt = read_json(out / "selection_receipt.json")
+    from .contracts import verify_receipt
+    verify_receipt(receipt)
+    if receipt.get("method") != "gip_sc" or receipt.get("status") != "completed":
+        raise BaselineError(Codes.INTEGRITY, "GIP+SC selection receipt is not a completed result")
+    if int(receipt.get("quota", -1)) != quota:
+        raise BaselineError(Codes.STALE_CACHE, "GIP+SC receipt quota differs from current K",
+                            receipt=receipt.get("quota"), current=quota)
+    ids = list(receipt.get("ids") or [])
+    if len(ids) != quota or len(set(ids)) != len(ids):
+        raise BaselineError(Codes.INTEGRITY, "GIP+SC receipt IDs are not exact unique K")
+    if set(ids) - set(pool.ids):
+        raise BaselineError(Codes.INTEGRITY, "GIP+SC selected ID is outside the current pool")
+    synthetic = strict_synthetic(receipt.get("synthetic"), field="receipt.synthetic")
+    manifest_synthetic = derive_synthetic_from_manifest(manifest, formal=formal,
+                                                        context="GIP+SC selection vector manifest")
+    if synthetic != manifest_synthetic:
+        raise BaselineError(Codes.INTEGRITY, "GIP+SC receipt synthetic marker conflicts with vector manifest",
+                            receipt=synthetic, vector=manifest_synthetic)
+    if complete is not None and complete.get("synthetic") != synthetic:
+        raise BaselineError(Codes.INTEGRITY, "GIP+SC complete synthetic marker conflicts with receipt")
+    binding = receipt.get("selection_binding")
+    if binding is None:
+        binding = (receipt.get("artifacts") or {}).get("selection_binding")
+    if binding is None:
+        binding = ((receipt.get("artifacts") or {}).get("gip_sc") or {}).get("selection_binding")
+    if binding is None:
+        raise BaselineError(Codes.INTEGRITY, "GIP+SC receipt lacks its frozen selection binding")
+    verify_binding(binding, formal=formal)
+    manifest_run = read_json(out / "run_manifest.json")
+    if manifest_run.get("schema") != "baseline-run-v1" or manifest_run.get("method") != "gip_sc":
+        raise BaselineError(Codes.INTEGRITY, "GIP+SC run manifest is invalid")
+    identity_block = manifest_run.get("identity") or {}
+    if (identity_block.get("config_hash") != receipt.get("config_hash")
+            or identity_block.get("pool_hash") != receipt.get("pool_hash")
+            or identity_block.get("scores_hash") != receipt.get("scores_hash")
+            or identity_block.get("receipt_hash") != receipt.get("receipt_hash")):
+        raise BaselineError(Codes.INTEGRITY, "GIP+SC run manifest identity disagrees with receipt")
+    for name, row in (manifest_run.get("artifacts") or {}).items():
+        if not isinstance(row, dict) or not (out / name).is_file():
+            raise BaselineError(Codes.INTEGRITY, "GIP+SC run manifest artifact is missing", file=name)
+        if sha256_file(out / name) != row.get("sha256"):
+            raise BaselineError(Codes.INTEGRITY, "GIP+SC run manifest artifact hash changed", file=name)
+    extra = manifest_run.get("extra") or {}
+    if strict_synthetic(extra.get("synthetic"), field="manifest.extra.synthetic") != synthetic:
+        raise BaselineError(Codes.INTEGRITY, "GIP+SC manifest extra synthetic conflicts with receipt")
+    if extra.get("gip_sc_steps_sha256") != sha256_file(out / "gip-sc-steps.jsonl"):
+        raise BaselineError(Codes.INTEGRITY, "GIP+SC manifest extra steps hash differs")
+    rows = read_jsonl(out / "selected_ids.jsonl")
+    if ([row.get("sample_id") for row in rows] != ids
+            or [row.get("rank") for row in rows] != list(range(1, quota + 1))):
+        raise BaselineError(Codes.INTEGRITY, "GIP+SC selected_ids.jsonl differs from receipt order")
+    steps = _verify_gip_steps(out, receipt, ids, quota)
+    gip = (receipt.get("artifacts") or {}).get("gip_sc") or {}
+    for field_name in ("algorithm", "lambda", "k", "ordered_ids_sha256", "selected_set_sha256",
+                       "vector_identity_hash", "vector_manifest_hash"):
+        if gip.get(field_name) != binding.get(field_name):
+            raise BaselineError(Codes.INTEGRITY, "GIP+SC receipt artifact differs from frozen binding",
+                                field=field_name, receipt=gip.get(field_name),
+                                binding=binding.get(field_name))
+    loaded = load_selection_artifact(out / "selection")
+    if loaded["ids"] != ids:
+        raise BaselineError(Codes.INTEGRITY, "GIP+SC selection artifact order differs from public receipt")
+    expected_identity = gip_selection_identity(pool, ids, quota, block, manifest, profile, formal=formal)
+    verify_selection_reuse(loaded["identity"], expected_identity)
+    verify_binding(binding, loaded=loaded, pool=pool, formal=formal)
+    if binding.get("identity_hash") != expected_identity["identity_hash"]:
+        raise BaselineError(Codes.STALE_CACHE, "GIP+SC completed output belongs to another selection request",
+                            expected_identity_hash=expected_identity["identity_hash"],
+                            actual_identity_hash=binding.get("identity_hash"))
+    expected_binding = binding_from_identity(expected_identity)
+    if binding.get("binding_hash") != expected_binding["binding_hash"]:
+        raise BaselineError(Codes.INTEGRITY, "GIP+SC frozen receipt binding differs from current config/pool")
+    metadata = loaded.get("metadata") or {}
+    if strict_synthetic(metadata.get("synthetic"), field="selection.metadata.synthetic") != synthetic:
+        raise BaselineError(Codes.INTEGRITY, "Selection artifact synthetic marker conflicts with receipt")
+    if metadata.get("receipt_hash") != receipt.get("receipt_hash"):
+        raise BaselineError(Codes.INTEGRITY, "Selection artifact does not bind the public receipt hash")
+    if complete is not None:
+        selection_info = complete.get("selection")
+        if not isinstance(selection_info, dict):
+            raise BaselineError(Codes.INTEGRITY, "GIP+SC complete marker lacks selection cross-reference")
+        if selection_info.get("identity_hash") != expected_identity["identity_hash"]:
+            raise BaselineError(Codes.INTEGRITY, "GIP+SC complete selection identity differs")
+        if selection_info.get("ordered_ids_sha256") != digest(ids):
+            raise BaselineError(Codes.INTEGRITY, "GIP+SC complete ordered IDs hash differs")
+        if selection_info.get("synthetic") != synthetic:
+            raise BaselineError(Codes.INTEGRITY, "GIP+SC complete selection synthetic differs")
+        if selection_info.get("selection_complete_sha256") != sha256_file(out / "selection" / "complete.json"):
+            raise BaselineError(Codes.INTEGRITY, "GIP+SC complete selection marker hash differs")
+    return {"ids": ids, "receipt": receipt, "complete": complete,
+            "identity": expected_identity, "binding": binding,
+            "synthetic": synthetic, "steps": steps,
+            "selection_dir": str((out / "selection").resolve())}
+
+
+def _cached_gip_validation(out, *, pool, block, manifest, quota, profile, formal,
+                           require_complete=True):
+    try:
+        return _validate_gip_output(
+            out, pool=pool, block=block, manifest=manifest, quota=quota,
+            profile=profile, formal=formal, require_complete=require_complete)
+    except BaselineError:
+        raise
+    except Exception as exc:
+        raise BaselineError(
+            Codes.INTEGRITY,
+            "GIP+SC cached output is malformed, truncated or incomplete",
+            reason=type(exc).__name__ + ": " + str(exc)[:300],
+            path=str(out),
+        ) from exc
+
+
+def _write_gip_complete(out, info):
+    out = Path(out)
+    receipt = info["receipt"]
+    identity = info["identity"]
+    ids = info["ids"]
+    synthetic = info["synthetic"]
+    files = sorted(_GIP_OUTER_FILES)
+    body = {
+        "schema": "baseline-complete-v1",
+        "method": "gip_sc",
+        "receipt_hash": receipt["receipt_hash"],
+        "selected": len(ids),
+        "manifest_sha256": sha256_file(out / "run_manifest.json"),
+        "files": files,
+        "file_sha256": {name: sha256_file(out / name) for name in files},
+        "synthetic": synthetic,
+        "selection": {
+            "identity_hash": identity["identity_hash"],
+            "ordered_ids_sha256": digest(ids),
+            "selection_complete_sha256": sha256_file(out / "selection" / "complete.json"),
+            "synthetic": synthetic,
+        },
+    }
+    body["complete_hash"] = digest(body)
+    write_json(out / "complete.json", body)
+    return body
+
+
+def _cmd_select_gip(args, pool, config, ctx, quota, out):
+    from .gip_sc.binding import binding_from_identity, derive_synthetic_from_manifest
+    from .gip_sc.selector import verify_vector_manifest_for_pool
+    from .selection_artifact import publish_selection_artifact
+    if not getattr(args, "vector_manifest", None):
+        raise BaselineError(Codes.BLOCKED_RESOURCE,
+                            "gip_sc cache check needs --vector-manifest")
+    block = config_module.method_config(config, "gip_sc")
+    formal = bool(config.get("approvals", {}).get("approved"))
+    manifest, _vector_root, _expected, _reader = verify_vector_manifest_for_pool(
+        pool, block, args.vector_manifest, formal=formal)
+    synthetic = derive_synthetic_from_manifest(manifest, formal=formal,
+                                               context="GIP+SC selection vector manifest")
+    profile = config["experiment"]["profile"]
+    out = Path(out)
+    with _selection_process_lock(out):
+        if (out / "complete.json").is_file():
+            info = _cached_gip_validation(
+                out, pool=pool, block=block, manifest=manifest, quota=quota,
+                profile=profile, formal=formal, require_complete=True)
+            complete = info["complete"]
+            _emit({"status": "completed", "output": str(out),
+                   "selected": len(info["ids"]),
+                   "complete_hash": complete.get("complete_hash"),
+                   "cache_hit": True, "encoder_loads": 0, "greedy_executions": 0,
+                   "synthetic": info["synthetic"],
+                   "selection_identity_hash": info["identity"]["identity_hash"],
+                   "vector_manifest": str(Path(args.vector_manifest).resolve())},
+                  as_json=True)
+            return 0
+        partial_ok = False
+        if ((out / "selection" / "complete.json").is_file()
+                and (out / "selection_receipt.json").is_file()
+                and (out / "run_manifest.json").is_file()):
+            try:
+                partial_info = _cached_gip_validation(
+                    out, pool=pool, block=block, manifest=manifest, quota=quota,
+                    profile=profile, formal=formal, require_complete=False)
+                partial_ok = True
+            except Exception:
+                partial_ok = False
+        if partial_ok:
+            body = _write_gip_complete(out, partial_info)
+            info = _cached_gip_validation(
+                out, pool=pool, block=block, manifest=manifest, quota=quota,
+                profile=profile, formal=formal, require_complete=True)
+            _emit({"status": "completed", "output": str(out),
+                   "selected": len(info["ids"]), "complete_hash": body["complete_hash"],
+                   "cache_hit": True, "recovered_incomplete": True,
+                   "encoder_loads": 0, "greedy_executions": 0,
+                   "synthetic": info["synthetic"],
+                   "selection_identity_hash": info["identity"]["identity_hash"],
+                   "vector_manifest": str(Path(args.vector_manifest).resolve())},
+                  as_json=True)
+            return 0
+        out.mkdir(parents=True, exist_ok=True)
+        ledger = Ledger(out / "budget_ledger.jsonl", run_id=f"gip_sc-{ctx.seed}",
+                        require_lock=True)
+        selector = _selector("gip_sc", config, pool, args)
+        with ledger.exclusive():
+            with ledger.stage("proxy_scoring", gpu_count=0):
+                selector.prepare(ctx)
+                scores = selector.score(pool, ctx)
+            with ledger.stage("matching", candidate_unique_ids=len(pool)):
+                selection = selector.select(scores, pool, ctx)
+            ids = tuple(selection.ids)
+            if set(ids) - set(pool.ids):
+                raise BaselineError(Codes.INTEGRITY, "Selector returned IDs outside the pool")
+            if len(set(ids)) != len(ids):
+                raise BaselineError(Codes.INTEGRITY, "Selector returned duplicate IDs")
+            if len(ids) != quota:
+                raise BaselineError(Codes.INFEASIBLE_QUOTA, "Selection does not fill the quota",
+                                    got=len(ids), quota=quota)
+            from .costs import cost_report
+            report = cost_report(ledger.rows())
+        steps = list(getattr(selector, "last_steps", []))
+        write_jsonl(out / "gip-sc-steps.jsonl", steps)
+        steps_file_sha = sha256_file(out / "gip-sc-steps.jsonl")
+        selection.artifacts.setdefault("gip_sc", {})["steps_file_sha256"] = steps_file_sha
+        identity = _gip_selection_identity(
+            pool, ids, quota, block, manifest, profile, formal=formal)
+        binding = binding_from_identity(identity)
+        selection.artifacts.setdefault("gip_sc", {})["synthetic"] = synthetic
+        selection.artifacts["selection_binding"] = binding
+        selection.artifacts["selection_identity_hash"] = identity["identity_hash"]
+        selection.artifacts["selection_synthetic"] = synthetic
+        counts = selection.counts
+        response_tokens = sum((pool.answer_tokens(i) or 0) for i in ids)
+        search_metrics = None
+        if getattr(selector, "result", None):
+            result = selector.result
+            search_metrics = {
+                "evaluations": result["evaluated"],
+                "max_evaluations": result["max_evaluations"],
+                "invalid_candidates": result["invalid_candidates"],
+                "invalid_rate": (result["invalid_candidates"] / max(1, result["invalid_candidates"] + result["evaluated"])),
+                "reseeds": result["reseeds"],
+                "search_hash": result["search_hash"],
+                "best_recipe": result["best"]["recipe"],
+                "synthetic_evaluator": bool(result["best"].get("synthetic")),
+            }
+        receipt = SelectionReceipt(
+            method="gip_sc",
+            profile=profile,
+            domain=pool.domain,
+            model=config["experiment"]["primary_model"],
+            seed=ctx.seed,
+            quota=quota,
+            pool_hash=pool.fingerprint(),
+            pool_rows=len(pool),
+            scores_hash=scores.checksum(),
+            selection_mode=getattr(selector, "selection_mode", "static"),
+            upstream_commit=registry.get("gip_sc").commit,
+            config_hash=ctx.config_hash,
+            ids=ids,
+            counts=Counts(
+                candidate_unique_ids=max(counts.candidate_unique_ids, len(pool)),
+                selected_unique_ids=len(ids),
+                trained_unique_ids=0,
+                trained_example_presentations=0,
+                trained_response_tokens=0,
+                trained_total_tokens=0,
+                scored_tokens=counts.scored_tokens,
+                optimizer_steps=0,
+            ),
+            costs={
+                "selection": {k: v for k, v in report["cold_end_to_end"].items()
+                              if k != "wall_seconds"},
+                "selected_response_tokens_if_one_epoch": response_tokens,
+                "cache_hit_rows": sum(1 for row in ledger.rows() if row.get("cache_hit") is True),
+            },
+            deviations=selection.deviations,
+            artifacts={**selection.artifacts, "receipt_scope": "selection_only_not_training"},
+            synthetic=synthetic,
+            selection_binding=binding,
+        ).to_dict()
+        metrics = {
+            "selection": {
+                "ids": len(ids),
+                "pool": len(pool),
+                "ratio": len(ids) / len(pool),
+                "selected_answer_tokens": response_tokens,
+                "score_summary": summarize_numbers([scores.score(i) for i in ids]),
+                "invalid": scores.invalid_counts(pool.ids),
+            },
+            "search": search_metrics,
+            "costs": report,
+            "training_executed": False,
+            "synthetic": synthetic,
+            "note": "Selection receipt only; no training or benchmark result is implied.",
+            "gip_sc": {
+                "vector_cache_hit_on_read": True,
+                "encoder_loads_during_select": 0,
+                "greedy_executions": 1,
+                "vector_manifest": str(Path(args.vector_manifest).resolve()),
+                "vector_identity_hash": (selection.artifacts.get("gip_sc") or {}).get("vector_identity_hash"),
+                "algorithm": (selection.artifacts.get("gip_sc") or {}).get("algorithm"),
+                "lambda": (selection.artifacts.get("gip_sc") or {}).get("lambda"),
+                "steps_count": len(steps),
+                "synthetic": synthetic,
+                "selection_identity_hash": identity["identity_hash"],
+            },
+        }
+        extra = {
+            "synthetic": synthetic,
+            "synthetic_features": synthetic,
+            "gip_sc_steps_file": "gip-sc-steps.jsonl",
+            "gip_sc_steps_sha256": steps_file_sha,
+        }
+
+        def publish_artifact(_, _receipt, _extra):
+            publish_selection_artifact(
+                out / "selection", ids=ids, identity=identity, method="gip_sc",
+                metadata={
+                    "receipt_hash": receipt["receipt_hash"],
+                    "synthetic": synthetic,
+                    "identity_hash": identity["identity_hash"],
+                    "ordered_ids_sha256": binding["ordered_ids_sha256"],
+                })
+            return {
+                "selection": {
+                    "identity_hash": identity["identity_hash"],
+                    "ordered_ids_sha256": binding["ordered_ids_sha256"],
+                    "selection_complete_sha256": sha256_file(out / "selection" / "complete.json"),
+                    "synthetic": synthetic,
+                }
+            }
+
+        body = publish_selection(
+            out, ctx=ctx, receipt=receipt, scores=scores,
+            deviations=selection.deviations, metrics=metrics,
+            extra=extra, before_complete=publish_artifact,
+        )
+        _emit({"status": "completed", "output": str(out), "selected": len(ids),
+               "complete_hash": body["complete_hash"], "cache_hit": False,
+               "encoder_loads": 0, "greedy_executions": 1,
+               "synthetic": synthetic,
+               "selection_identity_hash": identity["identity_hash"],
+               "vector_manifest": str(Path(args.vector_manifest).resolve())},
+              as_json=True)
+        return 0
+
+
 def cmd_select(args):
     pool = PoolView.load(args.pool)
     config = config_module.load(args.config)
@@ -669,8 +1260,15 @@ def cmd_select(args):
         print(f"[dry-run] {len(blocking)} blocking unresolved field(s) for {method}", file=sys.stderr)
 
     out = Path(args.out)
+    if method == "gip_sc":
+        return _cmd_select_gip(args, pool, config, ctx, quota, out)
     ledger = Ledger(out / "budget_ledger.jsonl", run_id=f"{method}-{ctx.seed}", require_lock=True)
     selector = _selector(method, config, pool, args)
+    if method == "superfiltering":
+        # Content-bound per-sample score shards: interrupted/resumed runs only
+        # compute missing rows and never recompute completed scores.
+        selector.score_cache_dir = out / "score-parts"
+        selector.score_cache_stats_path = out / "score-cache-stats.json"
     with ledger.exclusive():
         with ledger.stage("proxy_scoring", gpu_count=0):
             selector.prepare(ctx)
@@ -689,7 +1287,11 @@ def cmd_select(args):
         report = cost_report(ledger.rows())
 
     counts = selection.counts
-    response_tokens = sum((pool.answer_tokens(i) or 0) for i in ids)
+    if method == "length":
+        lengths_by_id = selector.length_values
+        response_tokens = sum(int(lengths_by_id[i]) for i in ids)
+    else:
+        response_tokens = sum((pool.answer_tokens(i) or 0) for i in ids)
     search_metrics = None
     if getattr(selector, "result", None):
         result = selector.result
@@ -703,6 +1305,9 @@ def cmd_select(args):
             "best_recipe": result["best"]["recipe"],
             "synthetic_evaluator": bool(result["best"].get("synthetic")),
         }
+    synthetic = bool(
+        (config.get("experiment") or {}).get("status") == "synthetic_only"
+        or (args.features is None and method == "autoselection_k"))
     receipt = SelectionReceipt(
         method=method,
         profile=config["experiment"]["profile"],
@@ -736,6 +1341,7 @@ def cmd_select(args):
         },
         deviations=selection.deviations,
         artifacts={**selection.artifacts, "receipt_scope": "selection_only_not_training"},
+        synthetic=synthetic,
     ).to_dict()
     metrics = {
         "selection": {
@@ -745,12 +1351,18 @@ def cmd_select(args):
             "selected_answer_tokens": response_tokens,
             "score_summary": summarize_numbers([scores.score(i) for i in ids]),
             "invalid": scores.invalid_counts(pool.ids),
+            **({"score_cache": getattr(selector, "last_cache_stats", None)}
+               if getattr(selector, "last_cache_stats", None) is not None else {}),
         },
         "search": search_metrics,
         "costs": report,
         "training_executed": False,
         "note": "Selection receipt only; no training or benchmark result is implied.",
     }
+    publish_extra = {"synthetic_features": synthetic, "synthetic": synthetic}
+    if method == "length":
+        publish_extra["length_identity"] = dict(selector.length_identity)
+        publish_extra["length_asset"] = getattr(args, "length_asset", None)
     body = publish_selection(
         out,
         ctx=ctx,
@@ -758,11 +1370,58 @@ def cmd_select(args):
         scores=scores,
         deviations=selection.deviations,
         metrics=metrics,
-        extra={"synthetic_features": bool(args.features is None and method == "autoselection_k")},
+        extra=publish_extra,
     )
     from .reuse import selection_identity
     from .selection_artifact import publish_selection_artifact
 
+    from .reuse import pool_tokenization_identity
+
+    if method == "length":
+        binding = selector.length_identity
+        tokenizer_hashes = (binding.get("tokenizer_hash"),)
+        template_hash = binding.get("template_hash")
+    else:
+        tokenizer_hashes, template_hash = pool_tokenization_identity(pool)
+    extra = {"profile": config["experiment"]["profile"], "synthetic": synthetic}
+    if method == "length":
+        extra["length"] = {
+            "ordering": "answer_tokens_desc_then_id",
+            "length_field": "answer_tokens",
+            "binding": dict(selector.length_identity),
+            "binding_hash": selector.length_identity.get("binding_hash"),
+        }
+    elif method == "superfiltering":
+        extra["superfiltering"] = {
+            "ifd_threshold": selector.threshold,
+            "prompt_template": selector.prompt_template,
+            "direct_span_policy": selector.direct_span_policy,
+            "max_proxy_length": selector.max_proxy_length,
+            "max_token_count_delta": selector.max_token_count_delta,
+            "scorer_identity": selector.scorer_identity,
+        }
+    elif method in ("less", "nice"):
+        extra[method] = {
+            "checkpoints": list(selector.checkpoints),
+            "checkpoint_weights": list(getattr(selector, "_weights", None) or selector.checkpoint_weights),
+            "aggregation": selector.aggregation,
+            "feature_manifest": getattr(selector, "_feature_manifest_identity", None),
+        }
+        if method == "less":
+            extra[method].update({
+                "gradient_type": selector.gradient_type,
+                "feature_normalization": selector.feature_normalization,
+                "feature_meta": selector.feature_meta,
+                "weight_meta": getattr(selector, "_weight_meta", None),
+            })
+        else:
+            extra[method].update({
+                "policy_variant": selector.policy_variant,
+                "do_normalize": selector.do_normalize,
+                "mc_samples": selector.mc_samples,
+                "sign_check": selector.sign_check,
+                "reward_diagnostics": selector.reward_diagnostics,
+            })
     identity = selection_identity(
         pool_sha256=pool.fingerprint(),
         selected_ids=ids,
@@ -770,18 +1429,25 @@ def cmd_select(args):
         method=method,
         algorithm=getattr(selector, "selection_mode", spec.track),
         scorer=spec.name,
-        tokenizer_hashes=pool.manifest.get("tokenizer_hashes") or (),
-        template_hash=pool.manifest.get("template_hash"),
-        extra={"profile": config["experiment"]["profile"]},
+        tokenizer_hashes=tokenizer_hashes,
+        template_hash=template_hash,
+        extra=extra,
     )
-    artifact = publish_selection_artifact(
+    artifact_metadata = {"receipt_hash": body.get("complete_hash"), "synthetic": synthetic}
+    if method == "length":
+        artifact_metadata["length_identity"] = dict(selector.length_identity)
+        artifact_metadata["length_asset_sha256"] = (
+            sha256_file(Path(args.length_asset)) if getattr(args, "length_asset", None) else None)
+    publish_selection_artifact(
         Path(out) / "selection",
         ids=ids,
         identity=identity,
         method=method,
-        metadata={"receipt_hash": body.get("complete_hash"), "synthetic": bool(args.features is None and method == "autoselection_k")},
+        metadata=artifact_metadata,
     )
-    _emit({"status": "completed", "output": str(out), "selected": len(ids), "complete_hash": body["complete_hash"]}, as_json=True)
+    _emit({"status": "completed", "output": str(out), "selected": len(ids),
+           "complete_hash": body["complete_hash"], "synthetic": synthetic},
+          as_json=True)
     return 0
 
 
@@ -1346,8 +2012,8 @@ def cmd_collect_less(args):
             dev = collect_dev_features(
                 tasks=dev_tasks,
                 encode=lambda record: gpu.encode_record(record, tokenizer, args.max_length),
-                model_for=lambda _: wrapped,
-                parameters_for=lambda _: parameters,
+                model_for=lambda _, current=wrapped: current,
+                parameters_for=lambda _, current=parameters: current,
                 sketch=sketch,
                 cache=cache,
                 checkpoints=[checkpoint],
@@ -1676,6 +2342,11 @@ def cmd_emit_job(args):
         initial_revision=args.revision,
         epochs=args.epochs,
         output_dir=args.output_dir,
+        pool=getattr(args, "pool", None),
+        target_model=getattr(args, "target_model", None),
+        tokenizer_path=getattr(args, "target_model_tokenizer", None),
+        formal=getattr(args, "formal", None),
+        supervision_policy=getattr(args, "supervision_policy_job", None),
     )
     write_job(job, args.out)
     _emit(
@@ -1718,6 +2389,145 @@ def cmd_emit_eval_job(args):
     return 0
 
 
+def cmd_gip_freeze_encoder(args):
+    from .gip_sc.encoder import freeze_encoder_asset
+    lock = freeze_encoder_asset(args.repo, args.revision, args.output,
+                                download=bool(args.download))
+    _emit({"status": "completed", "lock": lock}, as_json=True)
+    return 0
+
+
+def cmd_gip_vectors(args):
+    from .gip_sc.vectors import extract_vectors
+    pool = PoolView.load(args.pool)
+    result = extract_vectors(
+        pool=pool, encoder_model=args.encoder_model, encoder_lock=args.encoder_lock,
+        output=args.out, device=args.device, batch_size=args.batch_size,
+        max_length=args.max_length, input_view=args.input_view,
+        chunking=args.chunking, dtype=args.dtype, shard_rows=args.shard_rows,
+        resume=bool(args.resume),
+        allow_synthetic_test_encoder=bool(args.allow_synthetic_test_encoder),
+    )
+    _emit(result, as_json=True)
+    return 0
+
+
+def cmd_gip_preflight(args):
+    from .gip_sc.vectors import preflight_vectors
+    pool = PoolView.load(args.pool)
+    result = preflight_vectors(
+        pool=pool, encoder_model=args.encoder_model, encoder_lock=args.encoder_lock,
+        input_view=args.input_view, chunking=args.chunking, max_length=args.max_length,
+        allow_synthetic_test_encoder=bool(args.allow_synthetic_test_encoder),
+        vector_manifest=args.vector_manifest,
+    )
+    _emit(result, as_json=True)
+    return 0
+
+
+def _gip_target_job_inputs(args, target=None):
+    target = dict(target or {})
+    base = target.get("base_job", getattr(args, "base_job", None))
+    if isinstance(base, (str, Path)):
+        base = read_json(base)
+    if base is None:
+        base = {}
+    if not isinstance(base, dict):
+        raise BaselineError(Codes.INVALID_CONFIG, "Target base job must be an object or JSON path")
+    model = target.get("target_model") or getattr(args, "target_model", None)
+    tokenizer = (target.get("tokenizer") or target.get("tokenizer_path")
+                 or getattr(args, "tokenizer", None))
+    raw_max = target.get("max_length", getattr(args, "max_length", None))
+    max_length = None if raw_max is None else int(raw_max)
+    policy = target.get("supervision_policy", getattr(args, "supervision_policy", None))
+    return base, model, tokenizer, max_length, policy
+
+
+def cmd_gip_target_job(args):
+    from .gip_sc.consumer import verify_target_training_job
+    pool = PoolView.load(args.pool)
+    base, model, tokenizer, max_length, policy = _gip_target_job_inputs(args)
+    if not model:
+        raise BaselineError(Codes.INVALID_CONFIG, "Target job needs --target-model")
+    job = verify_target_training_job(
+        base, artifact_path=args.artifact, pool=pool, target_model=model,
+        tokenizer_path=tokenizer, max_length=max_length,
+        formal=bool(args.formal), supervision_policy=policy,
+        trusted_receipt=getattr(args, "trusted_receipt", None),
+        trusted_plan=getattr(args, "trusted_plan", None),
+        expected_identity=getattr(args, "expected_identity", None),
+    )
+    if args.out:
+        write_json(args.out, job)
+    summary = {
+        "status": "verified", "target_model": model,
+        "job_id": job.get("job_id"), "selected": len(job["ids"]),
+        "selection_identity_hash": job["target_model_verification"]["selection_identity_hash"],
+        "tokenizer_sha256": job["target_model_verification"]["tokenizer_sha256"],
+        "verification_hash": job["target_model_verification"]["verification_hash"],
+        "synthetic": job.get("synthetic"), "formal": bool(args.formal),
+        "job": str(Path(args.out).resolve()) if args.out else None,
+    }
+    _emit(summary, as_json=True)
+    return 0
+
+
+def cmd_gip_target_jobs(args):
+    from concurrent.futures import ThreadPoolExecutor
+    from .gip_sc.consumer import verify_target_training_job
+    spec = read_json(args.targets)
+    targets = spec.get("targets") if isinstance(spec, dict) else spec
+    if not isinstance(targets, list) or not targets:
+        raise BaselineError(Codes.INVALID_CONFIG, "GIP target jobs spec needs a nonempty targets list")
+    pool = PoolView.load(args.pool)
+
+    def solve(index_target):
+        index, target = index_target
+        base, model, tokenizer, max_length, policy = _gip_target_job_inputs(args, target)
+        if not model or not tokenizer:
+            raise BaselineError(Codes.INVALID_CONFIG,
+                                "Each GIP target job needs target_model and tokenizer",
+                                index=index)
+        job = verify_target_training_job(
+            base, artifact_path=args.artifact, pool=pool, target_model=model,
+            tokenizer_path=tokenizer, max_length=max_length,
+            formal=bool(args.formal), supervision_policy=policy,
+            trusted_receipt=getattr(args, "trusted_receipt", None),
+            trusted_plan=getattr(args, "trusted_plan", None),
+            expected_identity=getattr(args, "expected_identity", None),
+        )
+        out_path = target.get("out")
+        if not out_path and getattr(args, "out_dir", None):
+            out_path = str(Path(args.out_dir) / (str(model) + ".json"))
+        if out_path and not args.preflight_only:
+            write_json(out_path, job)
+        return {
+            "target_model": model, "job_id": job.get("job_id"),
+            "selected": len(job["ids"]), "out": str(Path(out_path).resolve()) if out_path else None,
+            "verification_hash": job["target_model_verification"]["verification_hash"],
+            "tokenizer_sha256": job["target_model_verification"]["tokenizer_sha256"],
+            "synthetic": job.get("synthetic"),
+        }
+
+    workers = max(1, int(args.workers))
+    if workers > 1:
+        with ThreadPoolExecutor(max_workers=min(workers, len(targets))) as pool_exec:
+            results = list(pool_exec.map(solve, enumerate(targets)))
+    else:
+        results = [solve(item) for item in enumerate(targets)]
+    models = [row["target_model"] for row in results]
+    outs = [row["out"] for row in results if row["out"]]
+    if len(models) != len(set(models)):
+        raise BaselineError(Codes.INVALID_CONFIG, "GIP target jobs must be independent per target model")
+    if len(outs) != len(set(outs)):
+        raise BaselineError(Codes.INVALID_CONFIG, "GIP target jobs must have distinct output paths")
+    _emit({"status": "verified", "preflight_only": bool(args.preflight_only),
+           "workers": workers, "targets": len(results), "jobs": results,
+           "shared_selection_artifact": str(Path(args.artifact).resolve())},
+          as_json=True)
+    return 0
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog="self_curate.baselines", description="Frozen-pool data-selection baselines")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1753,6 +2563,8 @@ def build_parser():
     select.add_argument("--expected-model-hash", help="system-held checkpoint/content hash for formal feature consumption")
     select.add_argument("--features")
     select.add_argument("--nll-cache")
+    select.add_argument("--length-asset", help="target-model bound length-asset-v1 JSON required by Length")
+    select.add_argument("--vector-manifest", help="gip_sc frozen sharded vector manifest (CPU consumer)")
     select.add_argument("--mock", action="store_true", help="explicit mock-only path for AutoSelection; never an experiment")
     select.set_defaults(func=cmd_select)
 
@@ -1826,6 +2638,11 @@ def build_parser():
     job.add_argument("--checkpoint")
     job.add_argument("--epochs", type=int)
     job.add_argument("--output-dir")
+    job.add_argument("--pool", help="frozen target pool directory (required for GIP+SC)")
+    job.add_argument("--target-model")
+    job.add_argument("--target-model-tokenizer", dest="target_model_tokenizer")
+    job.add_argument("--formal", action="store_true", default=None)
+    job.add_argument("--supervision-policy", dest="supervision_policy_job")
     job.set_defaults(func=cmd_emit_job)
 
     canonical = sub.add_parser("canonicalize", help="export canonical JSONL + manifest from a frozen pool")
@@ -1869,6 +2686,70 @@ def build_parser():
     asset_parser.add_argument("--manifest", required=True)
     asset_parser.add_argument("--entry", action="append", help="role=repo_id[@revision][:dataset]")
     asset_parser.set_defaults(func=cmd_assets)
+
+    gip_freeze = sub.add_parser("gip-freeze-encoder", help="preparation: resolve ModernBERT commit and freeze local encoder lock")
+    gip_freeze.add_argument("--repo", default="answerdotai/ModernBERT-base")
+    gip_freeze.add_argument("--revision", required=True, help="40-hex commit or ref resolved to actual commit on preparation host")
+    gip_freeze.add_argument("--output", required=True)
+    gip_freeze.add_argument("--download", action="store_true", help="network preparation step only; runtime stays local_files_only")
+    gip_freeze.set_defaults(func=cmd_gip_freeze_encoder)
+
+    gip_vec = sub.add_parser("gip-vectors", help="CPU/GPU extraction: ModernBERT mean-pooled L2 vector cache for GIP+SC")
+    gip_vec.add_argument("--pool", required=True)
+    gip_vec.add_argument("--encoder-model", required=True, help="local ModernBERT model directory")
+    gip_vec.add_argument("--encoder-lock", required=True, help="frozen encoder-lock.json")
+    gip_vec.add_argument("--out", required=True)
+    gip_vec.add_argument("--device", default="cpu")
+    gip_vec.add_argument("--batch-size", type=int, default=32)
+    gip_vec.add_argument("--max-length", type=int)
+    gip_vec.add_argument("--input-view", choices=("paper_v1", "math_question_solution_v1"), default="paper_v1")
+    gip_vec.add_argument("--chunking", choices=("reject_over_length", "length_weighted_v1"), default="reject_over_length")
+    gip_vec.add_argument("--dtype", choices=("float32", "float16", "bfloat16"), default="float32")
+    gip_vec.add_argument("--shard-rows", type=int, default=4096)
+    gip_vec.add_argument("--resume", action="store_true")
+    gip_vec.add_argument("--allow-synthetic-test-encoder", action="store_true", help="explicit synthetic tiny test asset only")
+    gip_vec.set_defaults(func=cmd_gip_vectors)
+
+    gip_pre = sub.add_parser("gip-vector-preflight", help="validate pool/input/length/encoder identity without writing vectors")
+    gip_pre.add_argument("--pool", required=True)
+    gip_pre.add_argument("--encoder-model", required=True)
+    gip_pre.add_argument("--encoder-lock", required=True)
+    gip_pre.add_argument("--input-view", choices=("paper_v1", "math_question_solution_v1"), default="paper_v1")
+    gip_pre.add_argument("--chunking", choices=("reject_over_length", "length_weighted_v1"), default="reject_over_length")
+    gip_pre.add_argument("--max-length", type=int)
+    gip_pre.add_argument("--vector-manifest")
+    gip_pre.add_argument("--allow-synthetic-test-encoder", action="store_true")
+    gip_pre.set_defaults(func=cmd_gip_preflight)
+
+    gip_job = sub.add_parser("gip-target-job", help="verify and emit one target-model training job for a shared GIP+SC selection")
+    gip_job.add_argument("--artifact", required=True, help="published selection artifact directory (contains complete.json)")
+    gip_job.add_argument("--pool", required=True)
+    gip_job.add_argument("--target-model", required=True)
+    gip_job.add_argument("--tokenizer", "--tokenizer-path", dest="tokenizer", required=True)
+    gip_job.add_argument("--base-job", help="base training job JSON")
+    gip_job.add_argument("--max-length", type=int, default=None)
+    gip_job.add_argument("--supervision-policy")
+    gip_job.add_argument("--formal", action="store_true")
+    gip_job.add_argument("--trusted-receipt", help="control-side frozen public selection receipt JSON")
+    gip_job.add_argument("--trusted-plan", help="control-side frozen training plan JSON")
+    gip_job.add_argument("--expected-identity", help="control-side frozen selection identity JSON")
+    gip_job.add_argument("--out", required=True)
+    gip_job.set_defaults(func=cmd_gip_target_job)
+
+    gip_jobs = sub.add_parser("gip-target-jobs", help="verify/emit independent target-model jobs serially or in parallel from one selection")
+    gip_jobs.add_argument("--artifact", required=True)
+    gip_jobs.add_argument("--pool", required=True)
+    gip_jobs.add_argument("--targets", required=True, help="JSON list or {targets:[...]} with target_model/tokenizer/base_job/out")
+    gip_jobs.add_argument("--trusted-receipt")
+    gip_jobs.add_argument("--trusted-plan")
+    gip_jobs.add_argument("--expected-identity")
+    gip_jobs.add_argument("--max-length", type=int, default=None)
+    gip_jobs.add_argument("--supervision-policy")
+    gip_jobs.add_argument("--formal", action="store_true")
+    gip_jobs.add_argument("--workers", type=int, default=1)
+    gip_jobs.add_argument("--out-dir")
+    gip_jobs.add_argument("--preflight-only", action="store_true")
+    gip_jobs.set_defaults(func=cmd_gip_target_jobs)
 
     preflight = sub.add_parser("gpu-preflight", help="check CUDA/transformers/peft/model paths")
     preflight.add_argument("--model", action="append", help="name=/local/path")

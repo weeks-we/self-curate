@@ -29,7 +29,25 @@ def build_evaluator(*, config, pool, ledger, resume=False):
         if not ordinary_config.get("approved"):
             raise BaselineError(Codes.INVALID_CONFIG, "Candidate ordinary config is not approved")
     elif "model" not in config:
-        raise BaselineError(Codes.BLOCKED_RESOURCE, "Baseline broker requires runtime.ordinary_config")
+        # The formal baseline config is not itself an ordinary framework config.
+        # Derive the minimal ordinary training view from its explicit frozen
+        # experiment/training blocks; assets still decide whether real training
+        # and the frozen dev evaluator can execute.
+        experiment = config.get("experiment") or {}
+        model = experiment.get("primary_model")
+        if not model:
+            raise BaselineError(Codes.BLOCKED_RESOURCE, "Baseline broker requires runtime.ordinary_config")
+        import copy as _copy
+        ordinary_config = _copy.deepcopy(config)
+        ordinary_config["model"] = model
+        ordinary_config["domains"] = (config.get("data") or {}).get("domains") or \
+            [(config.get("experiment") or {}).get("domain")] or ["coding"]
+        ordinary_config["seed"] = (experiment.get("seeds") or [42])[0]
+        ordinary_config["approved"] = bool((config.get("approvals") or {}).get("approved"))
+        training = _copy.deepcopy(ordinary_config.get("training") or {})
+        training.setdefault("max_length", training.get("max_seq_length"))
+        training.setdefault("global_batch_size", training.get("effective_update_batch"))
+        ordinary_config["training"] = training
     import copy
     ordinary_config = copy.deepcopy(ordinary_config)
     ordinary_config["training"]["epochs"] = int(config["training"].get("epochs_static", 1))

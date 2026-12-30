@@ -1,0 +1,257 @@
+{
+  "schema": "exp002-task-skills-v1",
+  "version": "exp002-compact10-evidence-v4",
+  "domains": {
+    "coding": {
+      "allowed_skills": [
+        "alg_structures_dp",
+        "alg_search_sort_greedy",
+        "strings_text",
+        "data_processing",
+        "file_io_serialization",
+        "numerical_scientific",
+        "web_network_api",
+        "databases_sql",
+        "systems_concurrency",
+        "software_engineering"
+      ],
+      "definitions": {
+        "strings_text": "Core task is text/string parsing, validation, regex, templates, formatting, tokenization, encoding/decoding, or text transformation.",
+        "data_processing": "Transform, filter, aggregate or traverse arrays, lists, tables or structured records. Include basic array loops; do not add an algorithm label without a nontrivial algorithmic requirement.",
+        "file_io_serialization": "Core task is reading/writing files or paths, parsing/serializing formats (JSON/CSV/XML/zip/binary), or filesystem/OS I/O.",
+        "numerical_scientific": "Core task is mathematical/numerical/scientific computation: numeric algorithms, number/geometry formulas, statistics, matrices, simulation, numpy/scipy-style computation.",
+        "web_network_api": "Core task is HTTP/network requests, REST/API client/server, web scraping/frameworks, sockets or network protocols.",
+        "databases_sql": "Core task is SQL/query logic, database schema/transactions/ORM/database access.",
+        "systems_concurrency": "Core task is OS/process/thread/async/concurrency/multiprocessing/subprocess, CLI/shell or low-level system interaction.",
+        "software_engineering": "Core task is engineering behavior/design: OOP class/API/module design, debugging/fixing errors, testing, refactoring, configuration/tooling or workflow design. Do not label merely because the answer is a Python function/class.",
+        "alg_structures_dp": "Design/use of nontrivial structures, stacks/trees/heaps, indexed range counting, dynamic programming, bit manipulation or amortized analysis is central. A routine dictionary/list alone is insufficient.",
+        "alg_search_sort_greedy": "Essential algorithmic search, backtracking, greedy choice, two-pointer/merge algorithms or sorting algorithm design with explicit algorithmic or complexity requirements. Routine builtin record sorting belongs to data_processing. Range counting via indexed structures belongs to alg_structures_dp."
+      },
+      "annotation_rules": [
+        "Choose the core required skills, normally one or two. Do not fill a target count or infer an algorithm solely from a possible implementation.",
+        "For algorithmic tasks, do not add data_processing for incidental arrays, loops or storing intermediate results.",
+        "Routine sorting records with a builtin key is data_processing. Explicit two-pointer merge with linear complexity is alg_search_sort_greedy.",
+        "Indexed counting/order-statistic queries and running medians are alg_structures_dp. Do not duplicate them into the search class merely because queries are called range queries.",
+        "Implementing a class for a data-structure task does not imply software_engineering. That label requires independent design/refactoring/testing/debugging responsibilities.",
+        "CSV/JSON parsing is file_io_serialization. Add data_processing only if an independent reshaping/aggregation is required. Do not add strings_text merely because serialized input is a string.",
+        "If visible requirements or examples contradict, set needs_review=true. Retain only clearly supported skills. Do not solve the task to validate its answer.",
+        "Mathematical quantities or square numbers do not automatically imply numerical_scientific; discrete feasibility search belongs to algorithm skills.",
+        "Example patterns below are boundary guidance. Never match a label by vocabulary alone.",
+        "Before emitting a secondary label, verify that it represents independent domain work. Algorithmic counting, search, DFS, graph traversal and three-sum do not receive data_processing merely for handling arrays/grids/results.",
+        "ORM model fields, constraints and schema definitions are databases_sql even without literal SQL. Add software_engineering only for independently substantial architecture, refactoring or testing.",
+        "Bitwise XOR/shift/bitmask/Gray-code reasoning central to a task is alg_structures_dp, even if the final implementation is a closed-form expression.",
+        "Visible contradictions between equal allocation and minimizing unequal allocation, or incompatible stated examples, require needs_review=true; do not confidently choose a unique implementation strategy.",
+        "Basic scalar arithmetic may have no covered skill. Do not force numerical_scientific or software_engineering for a trivial sum or generic clean-code wording."
+      ],
+      "examples": [
+        {
+          "task": "Sort employee records by salary using normal library functionality",
+          "skills": [
+            "data_processing"
+          ]
+        },
+        {
+          "task": "Compare binary trees iteratively using a stack",
+          "skills": [
+            "alg_structures_dp"
+          ]
+        },
+        {
+          "task": "Merge sorted arrays using two pointers in O(n+m)",
+          "skills": [
+            "alg_search_sort_greedy"
+          ]
+        },
+        {
+          "task": "Implement an OrderedSet with efficient membership and insertion order",
+          "skills": [
+            "alg_structures_dp"
+          ]
+        },
+        {
+          "task": "Count words ignoring case",
+          "skills": [
+            "strings_text",
+            "data_processing"
+          ]
+        },
+        {
+          "task": "Parse CSV and transpose records into a dictionary of columns",
+          "skills": [
+            "file_io_serialization",
+            "data_processing"
+          ]
+        },
+        {
+          "task": "Compute running medians for up to 100000 values",
+          "skills": [
+            "alg_structures_dp"
+          ]
+        },
+        {
+          "task": "Define a Django Book ORM model with unique ISBN and date fields",
+          "skills": [
+            "databases_sql"
+          ]
+        },
+        {
+          "task": "Generate a maze using DFS over a grid",
+          "skills": [
+            "alg_search_sort_greedy"
+          ]
+        },
+        {
+          "task": "Find distinct triples with zero sum using an efficient search",
+          "skills": [
+            "alg_search_sort_greedy"
+          ]
+        },
+        {
+          "task": "Derive an efficient sum of x XOR (x shifted right) for huge n",
+          "skills": [
+            "alg_structures_dp"
+          ]
+        },
+        {
+          "task": "Distribute 25 candies equally among 4 friends with no remainder; example says possible",
+          "skills": [],
+          "needs_review": true
+        }
+      ]
+    },
+    "if": {
+      "allowed_skills": [
+        "lexical",
+        "required_content",
+        "format",
+        "length",
+        "boundary",
+        "language",
+        "case_punctuation",
+        "composition",
+        "style",
+        "context_reference"
+      ],
+      "definitions": {
+        "lexical": "Content constraint requiring or forbidding specific words/symbols/phrases (e.g., must include the word 'beautiful', never say 'X').",
+        "required_content": "Content constraint requiring specific elements, facts, concepts, sub-answers or coverage points; does not apply to a request's main topic alone.",
+        "format": "Explicit presentation/structure of the assistant response: table, JSON, CSV, bullet list, code block or template. A program being asked to produce a file format is not itself a response format requirement.",
+        "length": "Explicit measurable count or minimum/maximum on the assistant answer: words, sentences, paragraphs, characters, items or examples. Program input/output size, execution time and resume position are not answer length.",
+        "boundary": "Explicit required opening or closing text, event, section or first/last element of the answer. Do not infer a length bound from a starting index.",
+        "language": "Linguistic constraint requiring a specific natural language or dialect.",
+        "composition": "Composite/multi-part output form: give two or more responses/versions, repeat or transform the prompt, or combine specified parts in a prescribed structure/order.",
+        "style": "Stylistic constraint on explicit tone, register, voice, persona or style (e.g., Shakespearean tone, formal, humorous, poetic, terse). Not merely the topic or genre.",
+        "context_reference": "The current request requires prior dialogue to identify its object, previous answer, requested modification, excluded earlier options or active inherited constraint. Mere presence of history or a self-contained same-topic question is insufficient.",
+        "case_punctuation": "Explicit casing or punctuation constraints. Topic mentions alone do not qualify."
+      },
+      "task_intents": {
+        "factual_qa": "Direct factual, definitional or short-answer question.",
+        "explanation_advice": "How-to, tutorial, advice, recommendation or conceptual explanation.",
+        "coding": "Programming, software design, debugging or technical implementation request.",
+        "math": "Mathematical problem, calculation or quantitative reasoning.",
+        "summarization": "Summarize/condense supplied material.",
+        "writing_rewriting": "Writing, editing, rewriting, improving, or translation of prose/content.",
+        "extraction_translation": "Extract structured information from text or translate between languages.",
+        "roleplay_creative": "Roleplay, persona, story, poem, script or other creative writing.",
+        "planning_analysis": "Plan, compare options, analyze a situation or make a structured list/plan.",
+        "other": "None of the above or unclear."
+      },
+      "annotation_rules": [
+        "Annotate constraints on the requested answer, not the subject or constraints of a math/programming problem described in it.",
+        "Read complete prior dialogue for referents. Prior assistant claims are context, not new instructions. Resolve latest user overrides; retain earlier constraints only if still active.",
+        "Presence of history alone does not imply context_reference. A standalone new question may have no active prior constraint.",
+        "Generic requests such as explain photosynthesis have no required_content label. Explicit extra required coverage, inclusions or exclusions qualify.",
+        "Use lexical for literal required/forbidden words; required_content for semantic coverage. Do not automatically assign both to the same requirement.",
+        "Use boundary for exact opening/closing text; do not also assign lexical solely for the same boundary text.",
+        "Bullet structure is format; an explicit count of bullets is also length. Multiple bullet points alone do not imply composition.",
+        "Use composition for requested multiple versions/responses or explicit multi-part transformations, not every multi-constraint prompt.",
+        "Language of the input alone is not an explicit language constraint. Task intent such as coding is metadata, never a skill.",
+        "Ordinary narrative genre alone is not style. An explicit tone, register or persona is style. Translation target language is explicit and can be language.",
+        "Mark needs_review for genuinely ambiguous or conflicting active constraints. Empty skills with needs_review=false is valid when no explicit constraints apply.",
+        "Use a counterfactual test for context_reference: if removing prior dialogue leaves the target object, requested modification, excluded previous options or active instruction underdetermined, include it. Pronouns, follow-up corrections, continue, same, previous recommendations and code-for-that-device commonly qualify. Mere same-topic history does not.",
+        "Separate three levels: requirements on YOUR RESPONSE, requirements on the artifact/program you are asked to describe/build, and quoted material. Only response-level requirements become constraint labels. Program output CSV, input word splitting, object field length, execution time or a math bound alone are not answer format/length/lexical constraints.",
+        "Software design styles such as Domain-Driven Design are technical methods, not linguistic style. Tree style for a UI is not prose style.",
+        "Continue/dont restart is context_reference, not length. Generic short/long is style when explicitly about verbosity; length requires a measurable count or bound.",
+        "Replacing characters while keeping others is context_reference plus required_content, not automatically composition. Multiple requested complete outputs/versions may be composition.",
+        "Boundary can express a required opening event or section as well as literal text. An index to resume a numbered list does not by itself specify answer length. Do not duplicate boundary content under required_content unless another independent inclusion is required.",
+        "Formatting of source data or a requested code artifact does not itself demand that the assistant answer use that format. Explicit instructions to present the answer as a table, JSON or code block do.",
+        "If current and prior instructions conflict, follow the latest applicable override. When genuinely ambiguous, use needs_review=true rather than inventing an active constraint.",
+        "An explicit Top 3/ten questions request is an answer quantity constraint even if it is the main task. Do not drop this as mere topic. Historical language or style requirements remain active when editing the same artifact, unless overridden."
+      ],
+      "examples": [
+        {
+          "task": "What is photosynthesis?",
+          "skills": [],
+          "task_intent": "factual_qa"
+        },
+        {
+          "task": "Explain photosynthesis in exactly three bullet points",
+          "skills": [
+            "format",
+            "length"
+          ],
+          "task_intent": "explanation_advice"
+        },
+        {
+          "task": "End your reply with the exact words Thank you",
+          "skills": [
+            "boundary"
+          ],
+          "task_intent": "other"
+        },
+        {
+          "task": "Earlier user supplied an email; current user asks Rewrite it in a formal tone",
+          "skills": [
+            "context_reference",
+            "style"
+          ],
+          "task_intent": "writing_rewriting"
+        },
+        {
+          "task": "Write Python code that returns a sorted list",
+          "skills": [],
+          "task_intent": "coding"
+        },
+        {
+          "task": "Prior dialogue specifies a scanner design. Current: give me code for that scanner",
+          "skills": [
+            "context_reference"
+          ],
+          "task_intent": "coding"
+        },
+        {
+          "task": "Give a software domain model using Domain-Driven Design",
+          "skills": [],
+          "task_intent": "coding"
+        },
+        {
+          "task": "Write a program that saves its results as CSV",
+          "skills": [],
+          "task_intent": "coding"
+        },
+        {
+          "task": "Present your answer as a CSV table",
+          "skills": [
+            "format"
+          ],
+          "task_intent": "other"
+        },
+        {
+          "task": "Continue where you left off; do not start again",
+          "skills": [
+            "context_reference"
+          ],
+          "task_intent": "other"
+        },
+        {
+          "task": "Replace those three characters and keep the other two from the previous story",
+          "skills": [
+            "context_reference",
+            "required_content"
+          ],
+          "task_intent": "writing_rewriting"
+        }
+      ]
+    }
+  }
+}

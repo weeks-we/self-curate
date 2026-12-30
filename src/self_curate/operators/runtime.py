@@ -16,7 +16,7 @@ from self_curate.contracts.selection import (
 )
 from self_curate.contracts.types import require
 from .context import ExecutionContext
-from .handlers import Candidates, HANDLERS, stable_order
+from .handlers import Candidates, OperatorResult, HANDLERS, stable_order
 
 
 def _trace(node_id, operator, sources, candidates, exclusions=(), details=None):
@@ -190,6 +190,11 @@ def budget_pack(candidate, ctx):
         violations.append("EMPTY_BATCH")
     if used < minimum:
         violations.append("TOKEN_SHORTFALL")
+    if (ctx.length_policy == "last_skip_if_infeasible_v1"
+            and ctx.budget.algorithm == "quota-token-fair-v1"
+            and ctx.budget.max_samples is not None
+            and len(chosen) != ctx.budget.max_samples):
+        violations.append("SAMPLE_QUOTA_SHORTFALL")
     actual_tokens = branch_tokens
     if shares:
         for name, share in shares.items():
@@ -247,15 +252,22 @@ def execute_program(program: ProgramSpec, context: ExecutionContext, *, step_cal
     )
     initial, gate = quality_gate(context)
     traces, values = [gate], {"eligible_pool": initial}
+    deferred_lengths = []
+    ancestry = {"eligible_pool": set()}
     for node in ordered:
+        ancestry[node.id] = {node.id}.union(*(ancestry[name] for name in node.inputs))
         sources = tuple((name, values[name]) for name in node.inputs)
         try:
-            result = HANDLERS[node.op](
-                node,
-                tuple(value for _, value in sources),
-                context,
-                digest({"program_seed": program.seed, "node_id": node.id}),
-            )
+            if node.op == "LengthSelect" and context.length_policy == "last_skip_if_infeasible_v1":
+                deferred_lengths.append(node)
+                result = OperatorResult(sources[0][1], (), {
+                    "length_policy": context.length_policy, "effect": "deferred_to_final_packing",
+                    "filter_applied": False})
+            else:
+                result = HANDLERS[node.op](
+                    node, tuple(value for _, value in sources), context,
+                    digest({"program_seed": program.seed, "node_id": node.id}))
+
             ids = result.candidates.ids
             require(
                 len(set(ids)) == len(ids)
@@ -306,6 +318,38 @@ def execute_program(program: ProgramSpec, context: ExecutionContext, *, step_cal
             ) from exc
     candidate = values[program.output]
     packed, exclusions, diagnostics = budget_pack(candidate, context)
+    if deferred_lengths:
+        allowed = {}
+        for node in deferred_lengths:
+            allowed[node.id] = set(HANDLERS["LengthSelect"](
+                node, (candidate,), context, program.seed).candidates.ids)
+        owners = dict(candidate.assignments)
+        kept, length_exclusions = [], []
+        for data_id in candidate.ids:
+            endpoint = owners.get(data_id, program.output)
+            required = [node.id for node in deferred_lengths if node.id in ancestry[endpoint]]
+            failed = [node_id for node_id in required if data_id not in allowed[node_id]]
+            if failed:
+                length_exclusions.append((data_id, "LENGTH_REQUIREMENTS", canonical_json({"nodes": failed})))
+            else:
+                kept.append(data_id)
+        kept_ids = set(kept)
+        filtered = Candidates(tuple(kept), tuple((i, b) for i, b in candidate.assignments if i in kept_ids),
+                              candidate.shares)
+        trial, trial_exclusions, trial_diagnostics = budget_pack(filtered, context)
+        apply = not trial_diagnostics["violations"]
+        fallback = not apply and not diagnostics["violations"]
+        length_audit = {"policy": context.length_policy, "filter_applied": apply,
+                        "skipped": not apply, "restored_feasibility": fallback,
+                        "nodes": [n.id for n in deferred_lengths],
+                        "input_count": len(candidate.ids), "length_pass_count": len(kept),
+                        "filtered_violations": trial_diagnostics["violations"],
+                        "reason": ("LENGTH_CAUSES_QUOTA_SHORTFALL" if fallback else
+                                   "APPLIED" if apply else "NON_LENGTH_INFEASIBLE")}
+        if apply:
+            packed, diagnostics = trial, trial_diagnostics
+            exclusions = tuple(length_exclusions) + tuple(trial_exclusions)
+        diagnostics["length_policy"] = length_audit
     traces.append(
         _trace(
             "final_batch",

@@ -309,7 +309,7 @@
       "url": "https://huggingface.co/Qwen/Qwen3-4B",
       "family": "qwen3",
       "loader": "AutoModelForCausalLM",
-      "tool_parser": "qwen3_xml",
+      "tool_parser": "hermes",
       "allow_patterns": [
         "*.json",
         "model*.safetensors",

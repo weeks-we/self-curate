@@ -34,6 +34,7 @@ def publish_selection(
     metrics=None,
     artifacts=None,
     extra=None,
+    before_complete=None,
 ):
     output = Path(output_dir)
     if (output / "complete.json").exists():
@@ -87,14 +88,27 @@ def publish_selection(
         manifest["artifacts"].update(artifacts)
     write_json(output / "run_manifest.json", manifest)
 
+    outer_files = sorted(p.name for p in output.iterdir()
+                         if p.is_file() and not p.name.startswith("."))
     body = {
         "schema": "baseline-complete-v1",
         "method": receipt["method"],
         "receipt_hash": receipt["receipt_hash"],
         "selected": len(ids),
         "manifest_sha256": sha256_file(output / "run_manifest.json"),
-        "files": sorted(p.name for p in output.iterdir() if p.is_file()),
+        "files": outer_files,
+        "file_sha256": {name: sha256_file(output / name) for name in outer_files},
     }
+    if isinstance(extra, dict) and "synthetic" in extra:
+        if type(extra["synthetic"]) is not bool:
+            raise BaselineError(Codes.INTEGRITY, "Complete marker synthetic must be boolean")
+        body["synthetic"] = extra["synthetic"]
+    if before_complete is not None:
+        addition = before_complete(output, receipt, extra or {})
+        if addition is not None:
+            if not isinstance(addition, dict):
+                raise BaselineError(Codes.INTEGRITY, "before_complete callback must return an object")
+            body.update(addition)
     body["complete_hash"] = digest(body)
     write_json(output / "complete.json", body)
     return body

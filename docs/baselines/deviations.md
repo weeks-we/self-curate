@@ -76,3 +76,12 @@
 - 不使用字符长度冒充 token 长度。
 - 不使用 logits 均值冒充核范数。
 - 不把参考答案梯度混入 NICE 目标。
+
+
+## GIP+SC (gip_sc, 2026-12-15)
+
+- `gip_sc.input_view.paper_v1`: fixed target-model-independent role serialization; IF Alpaca instruction/context/response semantics with canonical history preserved; Coding canonical problem+starter context+reference solution; Math question-only default (answer excluded; paper did not specify, independent `math_question_solution_v1` includes answer).
+- `gip_sc.pooling`: ModernBERT eval/inference_mode last_hidden_state masked mean over tokenizer attention mask (including tokenizer default special tokens), L2 per-row normalize, FP32 stored vectors, FP64 residual/scan accumulation.
+- `gip_sc.max_length`: uses actual encoder/tokenizer support (not paper pretraining 512); overlong rejects with ID/length/stats; explicit `length_weighted_v1` is a separately identified variant, never auto switched.
+- `gip_sc.static_k`: uses public `data.selection_ratio` floor rule (EXP002 default 0.1); different K reuses vectors and publishes a separate selection artifact.
+- Algorithm itself is paper Algorithm 1 Eq.9 at lambda=1; no top-score sort, no clipping, no orthogonal refit, no renormalization, no random backfill, no implicit approximation.

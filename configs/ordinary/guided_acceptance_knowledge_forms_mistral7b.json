@@ -1,0 +1,49 @@
+{
+  "schema": "ordinary-guided-role-acceptance-config-v2",
+  "acceptance_profile": "mistral7b",
+  "enabled_for_run": [
+    "mistral7b"
+  ],
+  "interaction_protocol": "guided-knowledge-forms-v1",
+  "guided_step_schema": "guided-form-step-v1",
+  "model_profiles_file": "configs/ordinary/model_profiles.json",
+  "serving": {
+    "max_model_len": 32768,
+    "max_num_seqs": 1,
+    "max_num_batched_tokens": 2048,
+    "gpu_memory_utilization": 0.9,
+    "dtype": "bfloat16",
+    "enable_chunked_prefill": true,
+    "enable_tool_calling": true,
+    "max_lora_rank": 16,
+    "context_output_reserve": 2048,
+    "context_margin": 64,
+    "required_free_gpu_gb": 20.0
+  },
+  "bounds": {
+    "max_model_requests": 48,
+    "max_total_wall_seconds": 900,
+    "max_case_wall_seconds": 240,
+    "request_timeout_seconds": 180,
+    "max_steps": 24,
+    "max_tokens": 2048,
+    "leval_max_steps": 12,
+    "leval_max_tool_calls": 12,
+    "startup_timeout_seconds": 900,
+    "health_timeout_seconds": 5,
+    "stop_timeout_seconds": 60
+  },
+  "cases": [
+    "read_evidence_decide",
+    "operator_supplement_read",
+    "leval_representative_sample_path_feedback",
+    "error_correction",
+    "no_trace_permissions",
+    "completed_step_recovery"
+  ],
+  "read_only_old_runs": true,
+  "synthetic_or_scripted_allowed": false,
+  "note": "Real-server knowledge_forms_v1 acceptance/startup entry for explicit profile mistral7b; owned single-GPU vLLM, frozen evidence, no scripted fallback.",
+  "knowledge_forms_version": "knowledge_forms_v1",
+  "resource_sha256": "c60b396aa0f4b8543d916bbc82364ba65e52c454f229dae0e2a69bfca585ad03"
+}

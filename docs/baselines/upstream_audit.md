@@ -111,3 +111,12 @@
 - `Ledger` 增加独占写者锁与 `cache_hit`；`select` 在锁内完成并输出成本报告。
 - CPU 检查从 36 项增加到 48 项，全部通过；明细见 `docs/baselines/smoke_results.md` 与
   `docs/baselines/gap_audit.md`。
+
+
+## 2026-12-25 corrections found by re-reading pinned upstream
+
+- NICE `obtain_policy_gradients` divides accumulated gradients after rejection by `sum(score > rejection_score)` = number of retained rollouts, not by strictly-positive reward count; fixed in `reward_gradient.py` for hard/topk rejection cases where retained rewards can be zero/negative. Sign-check recomputation now accumulates gradients before projecting and row-normalizing once, matching the collector; per-rollout normalization was a different estimator.
+- Superfiltering upstream catches per-record analysis failures; our adapter now records those rows as invalid with explicit reasons (`over_proxy_window`, `empty_target_span`, `empty_answer`, `non_finite`) rather than aborting the whole run.
+- UDS upstream computes `svdvals` and FastJL on tensors; our previous trainer forced all logits to CPU float64 numpy. Added a torch tensor path with the same seeded masks/order and CPU/numpy parity checks; trainer also records candidate manifest indices and strips non-model keys.
+- transformers v5.22.0 `Trainer._save_checkpoint(self, model, trial)` has no `metrics` parameter; callbacks must not forward an extra metrics argument. Both UDS and LESS save overrides now forward only accepted args and preserve parent exceptions.
+- LESS upstream example script parameters (dropout 0.1, LR 2e-5, max length 2048, seed 0, batch32, warmup_ratio 0.03) differ from the user-confirmed short-test warmup (LR 5e-6, max 8192, seed 42, micro1/accum8); these are recorded deviations, not silently changed.
